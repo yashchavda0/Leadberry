@@ -60,6 +60,24 @@
 			"type": "shell",
 			"command": "& '.\\backend\\.venv\\Scripts\\python.exe' scripts/Initialize-PlatformProvisioner.py",
 			"isBackground": false
+		},
+		{
+			"label": "Check Platform Provisioner CLI",
+			"type": "shell",
+			"command": "& '.\\backend\\.venv\\Scripts\\python.exe' -m app.modules.identity.provision_operator --help",
+			"isBackground": false
+		},
+		{
+			"label": "Check Platform Provisioner CLI Backend",
+			"type": "shell",
+			"command": "Set-Location .\\backend; & '.\\.venv\\Scripts\\python.exe' -m app.modules.identity.provision_operator --help; Set-Location ..",
+			"isBackground": false
+		},
+		{
+			"label": "Verify Provisioner After Timeout Fix",
+			"type": "shell",
+			"command": "Set-Location .\\backend; & '.\\.venv\\Scripts\\python.exe' -m app.modules.identity.provision_operator --help; Set-Location ..",
+			"isBackground": false
 		}
 	]
 }

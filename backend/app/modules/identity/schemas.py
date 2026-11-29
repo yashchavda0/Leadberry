@@ -15,7 +15,7 @@ class Input(BaseModel):
 
 class Credentials(Input):
     email: EmailStr
-    password: SecretStr = Field(min_length=12, max_length=128)
+    password: SecretStr = Field(min_length=6, max_length=128)
 
     @field_validator("email")
     @classmethod
@@ -28,8 +28,34 @@ class Login(Credentials):
 
 
 class PasswordChangeInput(Input):
-    current_password: SecretStr = Field(min_length=12, max_length=128)
-    new_password: SecretStr = Field(min_length=12, max_length=128)
+    current_password: SecretStr = Field(min_length=6, max_length=128)
+    new_password: SecretStr = Field(min_length=6, max_length=128)
+
+
+class EmailCodeInput(Input):
+    code: SecretStr
+
+    @field_validator("code")
+    @classmethod
+    def validate_code(cls, value: SecretStr) -> SecretStr:
+        code = value.get_secret_value()
+        if len(code) != 6 or not code.isascii() or not code.isdigit():
+            raise ValueError("Enter the six-digit code")
+        return value
+
+
+class PasswordResetRequest(Input):
+    organization_slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{2,62}$")
+    email: EmailStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: EmailStr) -> str:
+        return str(value).strip().lower()
+
+
+class PasswordResetConfirm(PasswordResetRequest, EmailCodeInput):
+    new_password: SecretStr = Field(min_length=6, max_length=128)
 
 
 class Onboard(Login):
@@ -116,7 +142,7 @@ class InviteInput(Input):
 
 class AcceptInvite(Input):
     invitation_token: SecretStr = Field(min_length=100, max_length=250)
-    password: SecretStr = Field(min_length=12, max_length=128)
+    password: SecretStr = Field(min_length=6, max_length=128)
 
 
 class ProfileInput(Input):

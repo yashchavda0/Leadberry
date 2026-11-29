@@ -32,6 +32,7 @@ class Principal:
     data_scope: str
     access_mode: str = "full"
     password_change_required: bool = False
+    email_verification_required: bool = False
 
 
 async def audit(
@@ -145,16 +146,20 @@ async def organization_access_mode(connection: AsyncConnection, org: UUID) -> st
     if row is None or row["status"] != "active":
         raise AccessError(401, "membership_inactive")
     now = datetime.now(timezone.utc)
-    subscription_ended = row["subscription_status"] == "expired" or (
-        row["subscription_ends_at"] is not None
-        and row["subscription_ends_at"] <= now
-    ) or (row["subscription_status"] == "canceled" and row["subscription_ends_at"] is None)
+    subscription_ended = (
+        row["subscription_status"] == "expired"
+        or (
+            row["subscription_ends_at"] is not None
+            and row["subscription_ends_at"] <= now
+        )
+        or (
+            row["subscription_status"] == "canceled"
+            and row["subscription_ends_at"] is None
+        )
+    )
     if not subscription_ended:
         return "full"
-    if (
-        row["export_access_until"] is not None
-        and row["export_access_until"] > now
-    ):
+    if row["export_access_until"] is not None and row["export_access_until"] > now:
         return "export_only"
     raise AccessError(403, "subscription_access_ended")
 
@@ -453,10 +458,14 @@ class IdentityService:
                 {"org": org},
             )
             latest_password_hash = await connection.scalar(
-                text("SELECT password_hash FROM crm.app_users WHERE id=:user FOR UPDATE"),
+                text(
+                    "SELECT password_hash FROM crm.app_users WHERE id=:user FOR UPDATE"
+                ),
                 {"user": user["id"]},
             )
-            if latest_password_hash != user["password_hash"] or not await self.passwords.verify(
+            if latest_password_hash != user[
+                "password_hash"
+            ] or not await self.passwords.verify(
                 body.password.get_secret_value(), latest_password_hash
             ):
                 raise AccessError(401, "invalid_credentials")
@@ -519,9 +528,17 @@ class IdentityService:
                 {"org": org},
             ):
                 raise AccessError(403, "mfa_required_not_available")
-            password_change_required = await connection.scalar(
-                text("SELECT password_change_required FROM crm.app_users WHERE id=:user"),
-                {"user": user},
+            account = (
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT password_change_required,email_verified_at IS NULL AS email_verification_required FROM crm.app_users WHERE id=:user"
+                        ),
+                        {"user": user},
+                    )
+                )
+                .mappings()
+                .one()
             )
             return Principal(
                 org,
@@ -532,7 +549,8 @@ class IdentityService:
                 codes,
                 scope,
                 access_mode,
-                bool(password_change_required),
+                bool(account["password_change_required"]),
+                bool(account["email_verification_required"]),
             )
 
     async def refresh(self, token: str, csrf: str) -> tuple[str, str]:
@@ -641,7 +659,9 @@ class IdentityService:
         new_hash = await self.passwords.hash(new_password)
         async with self.engine.begin() as connection:
             password_hash = await connection.scalar(
-                text("SELECT password_hash FROM crm.app_users WHERE id=:user FOR UPDATE"),
+                text(
+                    "SELECT password_hash FROM crm.app_users WHERE id=:user FOR UPDATE"
+                ),
                 {"user": principal.user_id},
             )
             if not await self.passwords.verify(current_password, password_hash):

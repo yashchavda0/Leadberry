@@ -65,6 +65,12 @@ class LeadUpdate(LeadInput):
     row_version: int = Field(ge=1)
 
 
+class LeadAssignmentInput(Input):
+    assigned_membership_id: UUID | None
+    team_id: UUID | None
+    row_version: int = Field(ge=1)
+
+
 class LeadStatusChange(Input):
     status_id: UUID
     note: str = Field(min_length=1, max_length=2000)

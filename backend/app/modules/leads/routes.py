@@ -13,7 +13,13 @@ from ..identity.dependencies import User
 from ..identity.service import AccessError, Principal, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
 from .queries import JOINS, access, fields, lead_payload, visibility
-from .schemas import LeadInput, LeadStatusChange, LeadUpdate, VersionInput
+from .schemas import (
+    LeadAssignmentInput,
+    LeadInput,
+    LeadStatusChange,
+    LeadUpdate,
+    VersionInput,
+)
 from .service import LeadQueryService
 from .configuration import BUILTIN_FIELDS
 
@@ -647,6 +653,78 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
         )
         # A valid reassignment can remove this lead from the caller's scope.
         return {"id": lead_id, "row_version": body.row_version + 1}
+
+
+@router.put("/leads/{lead_id}/assignment")
+async def update_assignment(
+    lead_id: UUID, body: LeadAssignmentInput, request: Request, user: User
+):
+    async with access(request, user, "leads.assign") as (connection, current):
+        lead = (
+            (
+                await connection.execute(
+                    text(
+                        "SELECT l.assigned_membership_id,l.team_id,l.row_version,l.archived_at "
+                        "FROM crm.leads l WHERE l.org_id=:org AND l.id=:id "
+                        f"AND {visibility(current)} FOR UPDATE OF l"
+                    ),
+                    {"org": current.org_id, "id": lead_id, "member": current.member_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if lead is None:
+            raise AccessError(404, "lead_not_found")
+        if lead["archived_at"]:
+            raise AccessError(409, "lead_archived")
+        if lead["row_version"] != body.row_version:
+            raise AccessError(409, "lead_version_conflict")
+        if body.assigned_membership_id is not None and not await connection.scalar(
+            text(
+                "SELECT 1 FROM crm.organization_memberships "
+                "WHERE org_id=:org AND id=:id AND status='active'"
+            ),
+            {"org": current.org_id, "id": body.assigned_membership_id},
+        ):
+            raise AccessError(422, "invalid_assignee")
+        if body.team_id is not None and not await connection.scalar(
+            text(
+                "SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:id AND is_active"
+            ),
+            {"org": current.org_id, "id": body.team_id},
+        ):
+            raise AccessError(422, "invalid_team")
+        if (
+            body.assigned_membership_id == lead["assigned_membership_id"]
+            and body.team_id == lead["team_id"]
+        ):
+            return {"id": lead_id, "row_version": lead["row_version"]}
+        row_version = await connection.scalar(
+            text(
+                "UPDATE crm.leads SET assigned_membership_id=:assignee,team_id=:team,"
+                "row_version=row_version+1,updated_at=now() "
+                "WHERE org_id=:org AND id=:id AND row_version=:version "
+                "RETURNING row_version"
+            ),
+            {
+                "org": current.org_id,
+                "id": lead_id,
+                "version": body.row_version,
+                "assignee": body.assigned_membership_id,
+                "team": body.team_id,
+            },
+        )
+        if row_version is None:
+            raise AccessError(409, "lead_version_conflict")
+        await audit(
+            connection,
+            current.org_id,
+            current.member_id,
+            "lead.assignment_changed",
+            lead_id,
+        )
+        return {"id": lead_id, "row_version": row_version}
 
 
 @router.post("/leads/{lead_id}/archive")

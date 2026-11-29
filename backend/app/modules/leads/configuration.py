@@ -375,6 +375,12 @@ async def create_status(body: StatusCreateInput, request: Request, user: User):
         if body.next_follow_up_required:
             await connection.execute(
                 text(
+                    "INSERT INTO crm.lead_status_rules(org_id,status_id) VALUES(:org,:status)"
+                ),
+                {"org": current.org_id, "status": status_id},
+            )
+            await connection.execute(
+                text(
                     "INSERT INTO crm.lead_status_required_fields(org_id,status_id,field_key) "
                     "VALUES(:org,:status,'next_follow_up_at')"
                 ),

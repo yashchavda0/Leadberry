@@ -124,7 +124,7 @@ existing business services rather than duplicating authentication or access logi
 | Platform administration | `app/modules/identity/platform.py`       | Separate operator login, subscriptions, access controls, password resets and audit           |
 | Leads                   | `app/modules/leads/routes.py`            | Lead lists/options, creation, detail/update and archive/restore                              |
 | Follow-ups              | `app/modules/leads/follow_ups.py`        | Scoped queue, task history, completion, rescheduling and cancellation                        |
-| Lead activities         | `app/modules/leads/activities.py`        | Permission-scoped response activity timeline and logging                                    |
+| Lead activities         | `app/modules/leads/activities.py`        | Permission-scoped response activity timeline and logging                                     |
 | Website intake          | `app/modules/leads/intake.py`            | Revocable server credentials and idempotent lead submissions                                 |
 | Assignment rules        | `app/modules/leads/assignment_rules.py`  | Source-to-team routing configuration and preview                                             |
 | Teams                   | `app/modules/leads/teams.py`             | GET/POST/PUT team management                                                                 |
@@ -138,16 +138,17 @@ Origin/CSRF checks, session cookies and public throttling.
 `app/modules/leads/queries.py` shares tenant access locking, visibility predicates
 and PII-safe projections between leads, teams and dashboard.
 Organization profile validation now belongs to `app/modules/identity/schemas.py`.
-Future email verification, password recovery and MFA routes belong alongside
-authentication; they are not implemented or exposed as placeholders.
+MFA is not implemented.
 
 ### Authentication
 
-| Method | Path                                 | Purpose                                        |
-| ------ | ------------------------------------ | ---------------------------------------------- |
-| POST   | `/auth/login`, `/auth/accept-invite` | Establish a membership-bound session           |
-| GET    | `/auth/me`                           | Effective identity, permissions and lead scope |
-| POST   | `/auth/refresh`, `/auth/logout`      | Rotate token or revoke session                 |
+| Method | Path                                                                   | Purpose                                        |
+| ------ | ---------------------------------------------------------------------- | ---------------------------------------------- |
+| POST   | `/auth/login`, `/auth/accept-invite`                                   | Establish a membership-bound session           |
+| POST   | `/auth/email-verification/request`, `/auth/email-verification/confirm` | Verify a new account's email                   |
+| POST   | `/auth/password-reset/request`, `/auth/password-reset/confirm`         | Request and use a password reset code          |
+| GET    | `/auth/me`                                                             | Effective identity, permissions and lead scope |
+| POST   | `/auth/refresh`, `/auth/logout`                                        | Rotate token or revoke session                 |
 
 ### Organizations
 
@@ -189,16 +190,16 @@ organizations, subscription state, user lists and the platform audit log. Only
 administrators can change subscriptions/access, revoke or restore memberships,
 or generate a one-time temporary password.
 
-| Method | Path | Purpose |
-| ------ | ---- | ------- |
-| POST | `/platform/login`, `/platform/logout` | Establish/revoke a platform session |
-| GET | `/platform/me` | Current platform operator and access level |
-| GET | `/platform/organizations` | Search and cursor-page organizations |
-| GET, PUT | `/platform/organizations/{organization_id}` | Inspect organization or change lifecycle, plan, dates, export window and user limit |
-| GET | `/platform/organizations/{organization_id}/users` | Search and cursor-page tenant memberships |
-| PUT | `/platform/organizations/{organization_id}/users/{membership_id}` | Confirm by exact email, then disable or restore membership |
-| POST | `/platform/organizations/{organization_id}/users/{membership_id}/generate-password` | Confirm by exact email; return a one-time password, force change and revoke sessions globally |
-| GET | `/platform/audit` | Browse platform audit history by organization |
+| Method   | Path                                                                                | Purpose                                                                                       |
+| -------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| POST     | `/platform/login`, `/platform/logout`                                               | Establish/revoke a platform session                                                           |
+| GET      | `/platform/me`                                                                      | Current platform operator and access level                                                    |
+| GET      | `/platform/organizations`                                                           | Search and cursor-page organizations                                                          |
+| GET, PUT | `/platform/organizations/{organization_id}`                                         | Inspect organization or change lifecycle, plan, dates, export window and user limit           |
+| GET      | `/platform/organizations/{organization_id}/users`                                   | Search and cursor-page tenant memberships                                                     |
+| PUT      | `/platform/organizations/{organization_id}/users/{membership_id}`                   | Confirm by exact email, then disable or restore membership                                    |
+| POST     | `/platform/organizations/{organization_id}/users/{membership_id}/generate-password` | Confirm by exact email; return a one-time password, force change and revoke sessions globally |
+| GET      | `/platform/audit`                                                                   | Browse platform audit history by organization                                                 |
 
 Suspended/closed organizations lose sessions immediately. An expired
 subscription is blocked unless `export_access_until` is in the future; during
@@ -256,6 +257,18 @@ Enquiry/custom fields are also redacted because they can contain contact data.
 
 ## Identity and scope rules
 
+- Configure SMTP before onboarding new users: set `SMTP_HOST`, `SMTP_PORT` (default
+  587), `SMTP_FROM`, and, when needed, `SMTP_USERNAME` and `SMTP_PASSWORD` in the
+  backend environment or its ignored `.env` file. Port 465 uses implicit TLS;
+  other ports use STARTTLS. Both validate the server certificate. For Gmail use
+  `smtp.gmail.com`, your full Gmail address and a Google app password rather than
+  your regular sign-in password. Use a provider-approved sender; do not commit
+  SMTP credentials. Restart the backend after configuration.
+- Run migrations before enabling the updated backend. Existing identities with
+  passwords are grandfathered as verified; new identities must verify their email
+  before using the workspace. Codes expire after ten minutes, allow five incorrect
+  attempts, and can be reissued. A successful password reset revokes active CRM
+  sessions across all organizations. Platform operator login is separate.
 - Owners always receive all permissions and all-organization scope. An active
   organization cannot lose its final active Owner.
 - Non-Owner permissions combine active roles; direct deny wins over role grants.
@@ -301,7 +314,7 @@ The isolated runner uses local infrastructure secrets, creates a uniquely named
 test database and removes only that database afterward. Do not set test URLs to
 your working `leadberry` database. No automated browser installation is required.
 
-Email verification/recovery/delivery, MFA, provider workers/encrypted credentials,
+MFA, provider workers/encrypted credentials,
 reports/exports, custom field definitions and measured large-data load capacity
 are not implemented. Enabling `require_mfa` fails closed on authentication and
 invitation acceptance; it does not provide an MFA flow. Validate backup/restore,

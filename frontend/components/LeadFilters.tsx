@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Icon from "./Icon";
 import LeadAssignmentPicker from "./LeadAssignmentPicker";
 import { Button } from "./ui/button";
@@ -10,23 +10,35 @@ import type { Status } from "@/lib/crm";
 
 type Options = { statuses: Status[]; sources: string[]; accounts: { id: string; name: string }[] };
 const labels: Record<string, string> = {
-  q: "Search", status_id: "Status", assignee: "Assigned to", source: "Source",
+  q: "Search", status_id: "Status", assignee: "Assigned user", assigned_to: "Assignment scope", source: "Source",
   integration_id: "Source account", source_record_id: "Audience ID", tag: "Tag",
   start: "Received from", end: "Received through", status_start: "Status updated from",
   status_end: "Status updated through", archived: "View",
 };
-const ADVANCED = ["source", "integration_id", "source_record_id", "tag", "start", "end", "status_start", "status_end", "archived"];
+const ADVANCED = ["assigned_to", "source", "integration_id", "source_record_id", "tag", "start", "end", "status_start", "status_end", "archived"];
 
 export default function LeadFilters({ value, onChange, options, canAssign, canArchive, loading, tools }: {
   value: string; onChange: (value: string) => void; options?: Options | null;
   canAssign: boolean; canArchive: boolean; loading: boolean; tools?: ReactNode;
 }) {
-  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [draft, setDraft] = useState<Record<string, string>>(() => Object.fromEntries(new URLSearchParams(value)));
   const [assigneeNames, setAssigneeNames] = useState<Record<string, string>>({});
   const [panelOpen, setPanelOpen] = useState(false);
   const applied = new URLSearchParams(value);
   const advancedCount = ADVANCED.filter(key => applied.has(key)).length;
-  const dirty = Object.values(draft).some(entry => entry.trim());
+  const dirty = Object.entries(draft).some(([key, entry]) => entry.trim() !== (applied.get(key) || ""));
+  useEffect(() => {
+    const query = draft.q?.trim() || "";
+    const appliedQuery = new URLSearchParams(value).get("q") || "";
+    if (query === appliedQuery) return;
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams(value);
+      if (query) params.set("q", query);
+      else params.delete("q");
+      onChange(params.toString());
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [draft.q, value, onChange]);
   function update(key: string, next: string) { setDraft(current => ({ ...current, [key]: next })); }
   function applyDraft() {
     const params = new URLSearchParams();
@@ -52,12 +64,13 @@ export default function LeadFilters({ value, onChange, options, canAssign, canAr
   function display(key: string, entry: string) {
     if (key === "status_id") return options?.statuses.find(status => status.id === entry)?.name || entry;
     if (key === "assignee") return assigneeNames[entry] || entry;
+    if (key === "assigned_to") return ({ me: "Assigned to me", my_teams: "Assigned to my teams", me_or_my_teams: "Assigned to me or my teams" } as Record<string, string>)[entry] || entry;
     if (key === "integration_id") return options?.accounts.find(account => account.id === entry)?.name || entry;
     return key === "archived" ? "Archived" : entry;
   }
   return <form className="lead-filters" onSubmit={event => { event.preventDefault(); applyDraft(); }}>
     <div className="lead-filter-primary">
-      <label className="lead-search"><span className="lead-filter-label">Search</span><div className="lead-search-input"><Icon name="search" /><input className="input" name="q" placeholder="Search leads" maxLength={200} value={draft.q || ""} onChange={event => update("q", event.target.value)} /></div></label>
+      <label className="lead-search"><span className="lead-filter-label">Search</span><div className="lead-search-input"><Icon name="search" /><input className="input" name="q" placeholder="Name, company, email or mobile" maxLength={200} value={draft.q || ""} onChange={event => update("q", event.target.value)} /></div></label>
       {select("status_id", "All statuses", options?.statuses.map(status => ({ value: status.id, label: status.name })) || [])}
       {canAssign && <LeadAssignmentPicker path="/leads/assignees" label="Assigned to" value={draft.assignee || ""} emptyLabel="All assignees" onChange={(id, name) => { update("assignee", id); setAssigneeNames(current => ({ ...current, [id]: name })); }} />}
       <Popover open={panelOpen} onOpenChange={setPanelOpen}>
@@ -66,6 +79,11 @@ export default function LeadFilters({ value, onChange, options, canAssign, canAr
           <div className="lead-filter-panel-head"><strong>More filters</strong><span className="small muted">Combine any of these with the filters above</span></div>
           <div className="lead-filter-grid">
             {select("source", "All sources", options?.sources.map(source => ({ value: source, label: source })) || [])}
+            {select("assigned_to", "All assignments", [
+              { value: "me", label: "Assigned to me" },
+              { value: "my_teams", label: "Assigned to my teams" },
+              { value: "me_or_my_teams", label: "Assigned to me or my teams" },
+            ])}
             {select("integration_id", "All accounts", options?.accounts.map(account => ({ value: account.id, label: account.name })) || [])}
             {text("source_record_id")}{text("tag", 50)}
             {dateRange("Received", "start", "end")}

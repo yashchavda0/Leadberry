@@ -1,7 +1,39 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { crm, errorMessage, type Page } from "./crm";
+
+export function useEmailCodeRequest() {
+  const [remaining, setRemaining] = useState(0);
+  const [deadline, setDeadline] = useState(0);
+  const pending = useRef<{ scope: string; key: string } | null>(null);
+
+  useEffect(() => {
+    if (!deadline) return;
+    const timer = window.setInterval(() => {
+      const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setRemaining(seconds);
+      if (!seconds) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [deadline]);
+
+  async function send(path: string, scope: string, body?: object) {
+    if (!pending.current || pending.current.scope !== scope) {
+      pending.current = { scope, key: crypto.randomUUID() };
+    }
+    await crm(path, {
+      method: "POST",
+      headers: { "Idempotency-Key": pending.current.key },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    pending.current = null;
+    setRemaining(30);
+    setDeadline(Date.now() + 30000);
+  }
+
+  return { send, remaining };
+}
 
 export function useResource<T>(path: string | null, keepData = false) {
   const [data, setData] = useState<T | null>(null);

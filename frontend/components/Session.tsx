@@ -14,12 +14,21 @@ type Session = {
   reload: () => Promise<Identity | null>; can: (permission: string) => boolean; logout: () => Promise<void>;
 };
 const Context = createContext<Session | null>(null);
-const publicPaths = ["/login", "/onboarding", "/accept-invite", "/platform/login"];
+const publicPaths = ["/login", "/onboarding", "/accept-invite", "/forgot-password", "/platform/login"];
 
 export function useSession() {
   const session = useContext(Context);
   if (!session) throw new Error("Session provider is missing");
   return session;
+}
+
+async function withOneRetry<T>(load: () => Promise<T>): Promise<T> {
+  try { return await load(); }
+  catch (error) {
+    if (!isServiceError(error)) throw error;
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    return load();
+  }
 }
 
 export default function SessionProvider({ children }: { children: React.ReactNode }) {
@@ -36,13 +45,13 @@ export default function SessionProvider({ children }: { children: React.ReactNod
   const reload = useCallback(async () => {
     setError(""); setOutage(null);
     try {
-      const current = await crm<Identity>("/auth/me");
+      const current = await withOneRetry(() => crm<Identity>("/auth/me"));
       setIdentity(current);
-      if (current.password_change_required) {
+      if (current.password_change_required || current.email_verification_required) {
         setOrganization(null);
         return current;
       }
-      const org = await crm<Organization>("/organizations/me");
+      const org = await withOneRetry(() => crm<Organization>("/organizations/me"));
       setIdentity(current); setOrganization(org);
       return current;
     } catch (error) {
@@ -63,7 +72,12 @@ export default function SessionProvider({ children }: { children: React.ReactNod
     if (!isPublic && !isPlatform && !pending && !identity && !error) router.replace("/login");
   }, [isPublic, isPlatform, pending, identity, error, router]);
   useEffect(() => {
-    if (!isPublic && !isPlatform && !pending && identity?.password_change_required && pathname !== "/password-change") {
+    if (!isPublic && !isPlatform && !pending && identity?.email_verification_required && pathname !== "/verify-email") {
+      router.replace("/verify-email");
+    }
+  }, [isPublic, isPlatform, pending, identity, pathname, router]);
+  useEffect(() => {
+    if (!isPublic && !isPlatform && !pending && identity?.password_change_required && !identity.email_verification_required && pathname !== "/password-change") {
       router.replace("/password-change");
     }
   }, [isPublic, isPlatform, pending, identity, pathname, router]);
@@ -74,12 +88,15 @@ export default function SessionProvider({ children }: { children: React.ReactNod
   }, [isPublic, isPlatform, reload]);
   async function logout() {
     await crm<void>("/auth/logout", { method: "POST" });
+    sessionStorage.removeItem("crm-organization-setup");
+    sessionStorage.removeItem("crm-verification-next");
     setIdentity(null); setOrganization(null); router.replace("/login");
   }
   const value: Session = { identity, organization, pending, error, reload, can: permission => Boolean(identity?.permissions.includes(permission)), logout };
   return <Context.Provider value={value}>
     {isPlatform || isPublic ? children : pending ? <PageLoader label="Loading your workspace..." /> :
       error ? (outage ? <ServiceUnavailable message={error} offline={outage.offline} retrying={retrying} onRetry={() => void retry()} /> : <div className="auth-container"><div className="card"><h1>Organization access unavailable</h1><p role="alert">{error}</p><button className="btn" onClick={() => void reload()}>Retry</button> <Link href="/login">Sign in</Link></div></div>) :
+        identity?.email_verification_required ? (pathname === "/verify-email" ? children : <PageLoader label="Redirecting to verification..." />) :
         identity ? <div className="layout"><Sidebar /><div className="workspace"><Topbar />{identity.access_mode === "export_only" && <div className="subscription-readonly" role="status">Subscription ended. Your organization is in read-only mode; data export remains available.</div>}<main className="main">{children}</main></div></div> :
           <PageLoader label="Redirecting to sign in..." />}
   </Context.Provider>;

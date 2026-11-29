@@ -25,7 +25,12 @@ export default function AuthForm({ mode }: { mode: "login" | "onboard" | "invite
     try {
       await crm(path, { method: "POST", body: JSON.stringify(values) });
       const identity = await session.reload();
-      if (identity && mode === "onboard") { notify.success("Your workspace is ready.", { title: "Workspace created" }); setProfileStep({ name: String(values.organization_name), timezone: String(values.timezone), home: homeFor(identity) }); }
+      if (identity?.email_verification_required) {
+        if (mode === "onboard") sessionStorage.setItem("crm-organization-setup", JSON.stringify({ name: String(values.organization_name), timezone: String(values.timezone), home: homeFor(identity) }));
+        sessionStorage.setItem("crm-verification-next", mode === "invite" ? "/account/setup" : homeFor(identity));
+        router.replace("/verify-email");
+      }
+      else if (identity && mode === "onboard") { notify.success("Your workspace is ready.", { title: "Workspace created" }); setProfileStep({ name: String(values.organization_name), timezone: String(values.timezone), home: homeFor(identity) }); }
       else if (identity) { notify.success(mode === "login" ? "You are signed in." : "You have joined the organization.", { title: mode === "login" ? "Welcome back" : "Invitation accepted" }); router.replace(mode === "invite" ? "/account/setup" : homeFor(identity)); }
       else notify.warning("Sign-in succeeded but the workspace could not load. Retry sign-in or contact your administrator.", { title: "Workspace unavailable" });
     } catch (error) { notify.error(errorMessage(error), { title: isServiceError(error) ? "Service unavailable" : mode === "login" ? "Sign-in failed" : mode === "onboard" ? "Workspace could not be created" : "Invitation could not be accepted", duration: isServiceError(error) ? 10000 : undefined }); }
@@ -36,7 +41,8 @@ export default function AuthForm({ mode }: { mode: "login" | "onboard" | "invite
     {mode === "onboard" && <><Field label="Organization name"><input className="input" name="organization_name" required maxLength={200} /></Field><Field label="Your full name"><input className="input" name="full_name" required maxLength={200} autoComplete="name" /></Field><Field label="Timezone"><input className="input" name="timezone" defaultValue="Asia/Kolkata" required /></Field></>}
     {mode !== "invite" && <Field label="Email"><input className="input" name="email" type="email" required autoComplete="username" /></Field>}
     {mode === "invite" && <Field label="Invitation token"><textarea className="input" name="invitation_token" required minLength={100} maxLength={250} autoComplete="off" rows={4} /></Field>}
-    <Field label={mode === "invite" ? "Your password" : "Password"} hint={mode === "invite" ? "Existing users must use their current password. New users choose a password of 12–128 characters." : "12–128 characters."}><input className="input" name="password" type="password" required minLength={12} maxLength={128} autoComplete={mode === "login" ? "current-password" : "new-password"} /></Field>
+    <Field label={mode === "invite" ? "Your password" : "Password"} hint={mode === "invite" ? "Existing users must use their current password. New users choose a password of 6–128 characters." : "6–128 characters."}><input className="input" name="password" type="password" required minLength={6} maxLength={128} autoComplete={mode === "login" ? "current-password" : "new-password"} /></Field>
+    {mode === "login" && <p className="small"><Link href="/forgot-password">Forgot password?</Link></p>}
     <button className="btn btn-primary full-width" disabled={busy || session.pending}>{busy || session.pending ? "Please wait..." : mode === "login" ? "Sign in" : mode === "onboard" ? "Create organization" : "Accept invitation"}</button>
     <div className="auth-alt"><span className="auth-alt-title">{mode === "login" ? "New here?" : "Other options"}</span>
       <div className="auth-alt-grid">
@@ -45,6 +51,5 @@ export default function AuthForm({ mode }: { mode: "login" | "onboard" | "invite
         {mode !== "invite" && <Button variant="outline" asChild><Link href="/accept-invite"><Icon name="leads" />Accept invitation</Link></Button>}
       </div>
     </div>
-    <p className="small muted">Password recovery and MFA setup are not available yet. Contact your administrator if you cannot sign in.</p>
   </form>}</div></div>;
 }

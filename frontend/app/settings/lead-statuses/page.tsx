@@ -37,14 +37,15 @@ function LeadStatuses() {
   const defaultStatus = allStatuses.find(status => status.is_default);
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true);
-    const values = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const values = new FormData(form);
     try {
       await crm("/lead-statuses", { method: "POST", body: JSON.stringify({
-        name: values.get("name"), category: values.get("category"), color: values.get("color"),
+        name: values.get("name"), category: "working", color: values.get("color"),
         position: Number(values.get("position")), is_active: true,
         next_follow_up_required: values.get("next_follow_up_required") === "on",
       }) });
-      event.currentTarget.reset();
+      form.reset();
       statuses.reload(); notify.success(`${values.get("name")} is now available.`, { title: "Status created" });
     } catch (failure) { notify.error(errorMessage(failure), { title: "Status could not be created" }); }
     finally { setBusy(false); }
@@ -57,7 +58,6 @@ function LeadStatuses() {
     </section>}
     {can("settings.manage") && <form className="card status-create-form" onSubmit={create}><div className="status-section-heading"><div><span className="eyebrow">CUSTOMIZE YOUR PIPELINE</span><h2>Add a status</h2><p className="muted">Create a stage for a distinct step in your lead workflow.</p></div></div><div className="form-grid">
       <Field label="Name"><input className="input" name="name" required maxLength={100} /></Field>
-      <Field label="Type"><select className="select" name="category"><option value="new">New</option><option value="pending">Pending</option><option value="working">In progress</option><option value="won">Won</option><option value="lost">Lost</option></select></Field>
       <Field label="Color"><input className="input color-input" name="color" type="color" defaultValue="#64748b" /></Field>
       <Field label="Display order"><input className="input" name="position" type="number" min="0" max="10000" defaultValue={statuses.data?.data.length || 0} required /></Field>
     </div>{can("assignment_rules.manage") && <label className="rules-toggle status-create-date-option">
@@ -92,7 +92,7 @@ function StatusEditor({ status, options, canEdit, canAssign, onSaved }: {
     try {
       await crm(`/lead-statuses/${status.id}`, { method: "PUT", body: JSON.stringify({
         name: status.is_system ? status.name : values.get("name"),
-        category: status.is_system ? status.type : values.get("category"),
+        category: status.type,
         color: values.get("color"), position: Number(values.get("position")),
         is_active: status.is_system ? status.is_active : values.get("is_active") === "on",
       }) });
@@ -116,13 +116,13 @@ function StatusEditor({ status, options, canEdit, canAssign, onSaved }: {
     finally { setBusy(false); }
   }
   const requiredChoices = [...REQUIRED_FIELDS.filter(([key]) => key !== DATE_FIELD).map(([key, label]) => ({ key, label })), ...(options?.custom_fields || []).map(field => ({ key: field.field_key, label: field.label }))];
-  return <details className="lead-status-config"><summary><span className="status-dot" style={{ background: status.color }} />{status.name}<span className="badge">{status.type}</span>{status.is_system && <span className="badge">System</span>}{status.is_default && <span className="badge">Default</span>}</summary>
+  return <details className="lead-status-config"><summary><span className="status-dot" style={{ background: status.color }} />{status.name}{status.is_system && <span className="badge">System</span>}{status.is_default && <span className="badge">Default</span>}</summary>
     <div className="lead-status-config-body">
       <form className="form-grid" onSubmit={saveStatus}><Field label="Name"><input className="input" name="name" defaultValue={status.name} required maxLength={100} disabled={!canEdit || status.is_system} /></Field>
-        <Field label="Type"><select className="select" name="category" defaultValue={status.type} disabled={!canEdit || status.is_system}>{[["new", "New"], ["pending", "Pending"], ["working", "In progress"], ["won", "Won"], ["lost", "Lost"]].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
         <Field label="Color"><input className="input color-input" name="color" type="color" defaultValue={status.color} disabled={!canEdit} /></Field>
         <Field label="Display order"><input className="input" name="position" type="number" min="0" max="10000" defaultValue={status.position} required disabled={!canEdit} /></Field>
         <label className="check-row"><input name="is_active" type="checkbox" defaultChecked={status.is_active} disabled={!canEdit || status.is_system || status.is_default} />Active</label>
+        <small className="muted">Statuses cannot be deleted. Deactivate one to hide it from new changes; it stays on existing leads and history.</small>
         {canEdit && <button className="btn" disabled={busy}>Save status</button>}
       </form>
       {canAssign && <details className="entry-rules-drawer"><summary>Entry rules<span className="small muted">{autoAssign ? "Round robin" : "Manual"} · {requiredKeys.length} required</span></summary>

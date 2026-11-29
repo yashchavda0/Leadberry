@@ -1,6 +1,8 @@
+import json
 from datetime import timedelta
 
 from fastapi import APIRouter, Request
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy import text
 
 from ..identity.dependencies import User
@@ -14,6 +16,24 @@ router = APIRouter(prefix="/api/v1", tags=["Dashboard"])
 @router.get("/dashboard")
 async def dashboard(request: Request, user: User, requested: Range):
     async with access(request, user, "dashboard.view") as (connection, current):
+        cache = getattr(request.app.state, "redis", None)
+        cache_key = None
+        if cache is not None and current.data_scope == "all":
+            cache_key = ":".join((
+                "crm:dashboard:v1", str(current.org_id),
+                str(int("leads.view" in current.permissions)),
+                str(int("leads.pii.view" in current.permissions)),
+                requested[0].isoformat() if requested[0] else "default",
+                requested[1].isoformat() if requested[1] else "default",
+            ))
+            cached = await cache.get(cache_key)
+            if cached:
+                try:
+                    result = json.loads(cached)
+                    if isinstance(result, dict):
+                        return result
+                except (ValueError, TypeError):
+                    pass
         zone = await connection.scalar(
             text("SELECT timezone FROM crm.organizations WHERE id=:org"),
             {"org": current.org_id},
@@ -331,7 +351,7 @@ async def dashboard(request: Request, user: User, requested: Range):
                     )
                 ).mappings()
             ]
-        return {
+        result = {
             **dict(totals),
             "timezone": parameters["zone"],
             "repeat_leads": repeated["leads"],
@@ -349,3 +369,6 @@ async def dashboard(request: Request, user: User, requested: Range):
             "sources": [dict(row) for row in sources],
             "recent": recent,
         }
+        if cache is not None and cache_key is not None:
+            await cache.set(cache_key, json.dumps(jsonable_encoder(result)), expires_seconds=15)
+        return result

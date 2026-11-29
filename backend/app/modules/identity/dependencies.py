@@ -37,16 +37,31 @@ async def principal(
         if not csrf:
             raise AccessError(403, "csrf_required")
     user = await identity(request).authenticate(token, csrf)
+    if user.email_verification_required and request.url.path not in (
+        "/api/v1/auth/me",
+        "/api/v1/auth/logout",
+        "/api/v1/auth/email-verification/request",
+        "/api/v1/auth/email-verification/confirm",
+    ):
+        raise AccessError(403, "email_verification_required")
     if user.password_change_required and request.url.path not in (
         "/api/v1/auth/me",
         "/api/v1/auth/password",
         "/api/v1/auth/logout",
+        "/api/v1/auth/email-verification/request",
+        "/api/v1/auth/email-verification/confirm",
     ):
         raise AccessError(403, "password_change_required")
     if (
         user.access_mode == "export_only"
         and request.method not in ("GET", "HEAD", "OPTIONS")
-        and request.url.path not in ("/api/v1/auth/logout", "/api/v1/auth/password")
+        and request.url.path
+        not in (
+            "/api/v1/auth/logout",
+            "/api/v1/auth/password",
+            "/api/v1/auth/email-verification/request",
+            "/api/v1/auth/email-verification/confirm",
+        )
     ):
         raise AccessError(403, "export_only_access")
     return user

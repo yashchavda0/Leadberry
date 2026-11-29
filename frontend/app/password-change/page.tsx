@@ -40,9 +40,9 @@ export default function PasswordChangePage() {
   return <div className="auth-container"><form className="card password-change-form" onSubmit={submit}>
     <span className="eyebrow">ACCOUNT SECURITY</span><h1>Set a new password</h1><p className="muted">Your administrator generated a temporary password. Replace it before continuing.</p>
     <ErrorNotice error={error} />
-    <Field label="Temporary password"><input className="input" type="password" name="current_password" autoComplete="current-password" minLength={12} required /></Field>
-    <Field label="New password"><input className="input" type="password" name="new_password" autoComplete="new-password" minLength={12} maxLength={128} required /></Field>
-    <Field label="Confirm new password"><input className="input" type="password" name="confirm_password" autoComplete="new-password" minLength={12} maxLength={128} required /></Field>
+    <Field label="Temporary password"><input className="input" type="password" name="current_password" autoComplete="current-password" minLength={6} required /></Field>
+    <Field label="New password"><input className="input" type="password" name="new_password" autoComplete="new-password" minLength={6} maxLength={128} required /></Field>
+    <Field label="Confirm new password"><input className="input" type="password" name="confirm_password" autoComplete="new-password" minLength={6} maxLength={128} required /></Field>
     <div className="actions"><Button type="submit" disabled={busy}>{busy ? "Updating..." : "Update password"}</Button><Button type="button" variant="outline" onClick={() => void logout()}>Sign out</Button></div>
   </form></div>;
 }

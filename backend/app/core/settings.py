@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     auth_database_url: SecretStr | None = None
     redis_url: SecretStr | None = None
     invitation_token_key: SecretStr | None = Field(None, min_length=32)
+    smtp_host: str | None = None
+    smtp_port: int = Field(587, ge=1, le=65535)
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_from: str | None = None
     session_hours: int = Field(12, ge=1, le=24)
     redis_max_connections: int = Field(12, ge=1, le=100)
     http_timeout_seconds: float = Field(20, ge=1, le=120)

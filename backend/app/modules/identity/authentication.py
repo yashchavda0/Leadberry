@@ -1,4 +1,5 @@
 from typing import Annotated
+from uuid import UUID
 from fastapi import APIRouter, Header, Request, Response
 from sqlalchemy import text
 
@@ -6,7 +7,18 @@ from ...core.database import tenant_transaction
 
 from .access import accept_invite
 from .dependencies import User, identity, public_throttle, set_session
-from .schemas import AcceptInvite, Login, PasswordChangeInput, ProfileInput
+from .email_codes import issue_code, request_reset, reset_password, verify_email
+from .email_delivery import EmailDeliveryError
+from .memberships import invitation_key
+from .schemas import (
+    AcceptInvite,
+    EmailCodeInput,
+    Login,
+    PasswordChangeInput,
+    PasswordResetConfirm,
+    PasswordResetRequest,
+    ProfileInput,
+)
 from .security import CSRF_COOKIE, SESSION_COOKIE
 from .service import AccessError
 
@@ -59,6 +71,81 @@ async def change_password(body: PasswordChangeInput, request: Request, user: Use
     )
 
 
+@router.post("/email-verification/request", status_code=204)
+async def request_email_verification(
+    request: Request, user: User,
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+):
+    service = await public_throttle(
+        request, "email-verification-send", str(user.user_id)
+    )
+    if not user.email_verification_required:
+        return
+    async with service.engine.connect() as connection:
+        email = await connection.scalar(
+            text("SELECT email FROM crm.app_users WHERE id=:user"),
+            {"user": user.user_id},
+        )
+    try:
+        await issue_code(
+            service,
+            request.app.state.configuration,
+            invitation_key(request),
+            user.user_id,
+            email,
+            "verify",
+            idempotency_key,
+        )
+    except EmailDeliveryError:
+        raise AccessError(503, "email_delivery_unavailable") from None
+
+
+@router.post("/email-verification/confirm", status_code=204)
+async def confirm_email_verification(
+    body: EmailCodeInput, request: Request, user: User
+):
+    service = await public_throttle(
+        request, "email-verification-confirm", str(user.user_id)
+    )
+    await verify_email(
+        service, invitation_key(request), user.user_id, body.code.get_secret_value()
+    )
+
+
+@router.post("/password-reset/request", status_code=202)
+async def request_password_reset(
+    body: PasswordResetRequest, request: Request,
+    idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
+):
+    service = await public_throttle(
+        request, "password-reset-send", f"{body.organization_slug}:{body.email}"
+    )
+    await request_reset(
+        service,
+        request.app.state.configuration,
+        invitation_key(request),
+        body.organization_slug,
+        str(body.email),
+        idempotency_key,
+    )
+    return {"status": "requested"}
+
+
+@router.post("/password-reset/confirm", status_code=204)
+async def confirm_password_reset(body: PasswordResetConfirm, request: Request):
+    service = await public_throttle(
+        request, "password-reset-confirm", f"{body.organization_slug}:{body.email}"
+    )
+    await reset_password(
+        service,
+        invitation_key(request),
+        body.organization_slug,
+        str(body.email),
+        body.code.get_secret_value(),
+        body.new_password.get_secret_value(),
+    )
+
+
 @router.get("/me")
 async def me(request: Request, user: User):
     async with tenant_transaction(
@@ -87,6 +174,7 @@ async def me(request: Request, user: User):
         "display_name": member["display_name"],
         "access_mode": user.access_mode,
         "password_change_required": user.password_change_required,
+        "email_verification_required": user.email_verification_required,
     }
 
 

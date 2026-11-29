@@ -617,6 +617,100 @@ def test_follow_up_date_requirement_is_configurable_per_status(owner):
     assert transition.json()["code"] == "lead_required_fields_missing"
 
 
+def test_lead_can_be_assigned_to_user_and_team_with_version_check(owner):
+    from sqlalchemy import text
+
+    identity = owner.get("/api/v1/auth/me").json()
+
+    async def verify_owner_email():
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": identity["user_id"]},
+            )
+
+    owner.portal.call(verify_owner_email)
+    lead = owner.post(
+        "/api/v1/leads",
+        json={
+            "name": "Quick assignment",
+            "company": "Example Search Company",
+            "phone": "9876543210",
+            "email": "searchable-lead@example.com",
+            "assigned_membership_id": None,
+        },
+    )
+    assert lead.status_code == 201, lead.text
+    for query in (
+        "Quick assignment",
+        "Search Company",
+        "searchable-lead@example.com",
+        "98765",
+    ):
+        matches = owner.get("/api/v1/leads", params={"q": query}).json()["data"]
+        assert any(item["id"] == lead.json()["id"] for item in matches), query
+    team = owner.post(
+        "/api/v1/teams",
+        json={
+            "name": f"Assignment team {uuid4()}",
+            "membership_ids": [identity["membership_id"]],
+        },
+    )
+    assert team.status_code == 201, team.text
+
+    assigned = owner.put(
+        f"/api/v1/leads/{lead.json()['id']}/assignment",
+        json={
+            "assigned_membership_id": identity["membership_id"],
+            "team_id": team.json()["id"],
+            "row_version": lead.json()["row_version"],
+        },
+    )
+    assert assigned.status_code == 200, assigned.text
+    updated = owner.get(f"/api/v1/leads/{lead.json()['id']}").json()
+    assert updated["assigned_membership_id"] == identity["membership_id"]
+    assert updated["team_id"] == team.json()["id"]
+    assert updated["row_version"] == assigned.json()["row_version"]
+
+    team_only = owner.post(
+        "/api/v1/leads",
+        json={
+            "name": "Team-only assignment",
+            "assigned_membership_id": None,
+            "team_id": team.json()["id"],
+        },
+    )
+    assert team_only.status_code == 201, team_only.text
+
+    mine = owner.get("/api/v1/leads", params={"assigned_to": "me"}).json()["data"]
+    my_teams = owner.get("/api/v1/leads", params={"assigned_to": "my_teams"}).json()[
+        "data"
+    ]
+    mine_or_teams = owner.get(
+        "/api/v1/leads", params={"assigned_to": "me_or_my_teams"}
+    ).json()["data"]
+    assert {item["id"] for item in mine} == {lead.json()["id"]}
+    assert {item["id"] for item in my_teams} == {
+        lead.json()["id"],
+        team_only.json()["id"],
+    }
+    assert {item["id"] for item in mine_or_teams} == {
+        lead.json()["id"],
+        team_only.json()["id"],
+    }
+
+    stale = owner.put(
+        f"/api/v1/leads/{lead.json()['id']}/assignment",
+        json={
+            "assigned_membership_id": None,
+            "team_id": None,
+            "row_version": lead.json()["row_version"],
+        },
+    )
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["code"] == "lead_version_conflict"
+
+
 def test_new_status_can_set_follow_up_date_requirement(owner):
     for category, required in (("pending", True), ("working", False)):
         created = owner.post(
@@ -1530,6 +1624,31 @@ def test_lead_activity_notes_follow_contact_permission(owner):
 
 
 def test_dashboard_analytics_outcomes_dates_repeats_and_visibility(owner):
+    import psycopg
+    from sqlalchemy import event
+
+    def verify(client):
+        user_id = client.get("/api/v1/auth/me").json()["user_id"]
+        with psycopg.connect(os.environ["TEST_AUTH_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://")) as connection:
+            connection.execute("UPDATE crm.app_users SET email_verified_at=now() WHERE id=%s", (user_id,))
+
+    class DashboardCache:
+        def __init__(self):
+            self.values = {}
+            self.hits = 0
+
+        async def get(self, key):
+            value = self.values.get(key)
+            self.hits += value is not None
+            return value
+
+        async def set(self, key, value, *, expires_seconds):
+            assert expires_seconds == 15
+            self.values[key] = value
+            return True
+
+    verify(owner)
+    cache = DashboardCache()
     statuses = {
         row["type"]: row["id"]
         for row in owner.get("/api/v1/lead-statuses").json()["data"]
@@ -1558,6 +1677,7 @@ def test_dashboard_analytics_outcomes_dates_repeats_and_visibility(owner):
             },
         )
         assert accepted.status_code == 200, accepted.text
+        verify(accepting)
         analyst_cookies = dict(accepting.cookies)
     now = datetime.now(timezone.utc)
     contact = f"repeat-{uuid4()}@example.com"
@@ -1610,9 +1730,21 @@ def test_dashboard_analytics_outcomes_dates_repeats_and_visibility(owner):
         ).status_code
         == 200
     )
+    owner.app.state.redis = cache
+    statements = []
+    def record_statement(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+    event.listen(owner.app.state.database_engine.sync_engine, "before_cursor_execute", record_statement)
     response = owner.get("/api/v1/dashboard")
     assert response.status_code == 200, response.text
     data = response.json()
+    statements.clear()
+    assert owner.get("/api/v1/dashboard").json() == data
+    assert cache.hits == 1
+    assert not any("FILTER(WHERE" in statement for statement in statements)
+    event.remove(owner.app.state.database_engine.sync_engine, "before_cursor_execute", record_statement)
+    cache.values[next(iter(cache.values))] = "invalid JSON"
+    assert owner.get("/api/v1/dashboard").json() == data
     assert {
         key: data[key]
         for key in (
@@ -1676,8 +1808,11 @@ def test_dashboard_analytics_outcomes_dates_repeats_and_visibility(owner):
     with TestClient(
         create_app(owner.app.state.configuration), backend_options=options
     ) as analyst:
+        analyst.app.state.redis = cache
         analyst.cookies.update(analyst_cookies)
+        hits = cache.hits
         scoped = analyst.get("/api/v1/dashboard").json()
+        assert cache.hits == hits
         assert scoped["total"] == 2
         assert scoped["open"] == scoped["converted"] == 1
         assert scoped["repeat_leads"] == scoped["repeat_contacts"] == 0
@@ -1700,5 +1835,8 @@ def test_dashboard_analytics_outcomes_dates_repeats_and_visibility(owner):
             },
         )
         assert response.status_code == 201, response.text
+        verify(other)
+        other.app.state.redis = cache
         isolated = other.get("/api/v1/dashboard").json()
         assert isolated["total"] == isolated["repeat_leads"] == 0
+        assert len(cache.values) >= 2

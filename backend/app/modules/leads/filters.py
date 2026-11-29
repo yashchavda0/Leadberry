@@ -1,9 +1,12 @@
 from dataclasses import dataclass
 from datetime import date
+import re
 from uuid import UUID
 
 from fastapi import Query
+from typing import Literal
 
+from ...core.phone import normalize_phone
 from ..identity.service import AccessError, Principal
 from .queries import visibility
 
@@ -18,6 +21,7 @@ class LeadFilters:
     source_record_id: str
     tag: str
     assignee: UUID | None
+    assigned_to: Literal["me", "my_teams", "me_or_my_teams"] | None
     start: date | None
     end: date | None
     archived: bool
@@ -34,6 +38,7 @@ def lead_filters(
     source_record_id: str = Query("", max_length=200),
     tag: str = Query("", max_length=50),
     assignee: UUID | None = None,
+    assigned_to: Literal["me", "my_teams", "me_or_my_teams"] | None = None,
     start: date | None = None,
     end: date | None = None,
     archived: bool = False,
@@ -53,6 +58,7 @@ def lead_filters(
         source_record_id,
         tag,
         assignee,
+        assigned_to,
         start,
         end,
         archived,
@@ -75,8 +81,40 @@ def filter_conditions(current: Principal, filters: LeadFilters) -> tuple[list[st
         "l.archived_at IS NOT NULL" if filters.archived else "l.archived_at IS NULL",
     ]
     parameters: dict = {"org": current.org_id, "member": current.member_id}
+    if filters.assigned_to == "me":
+        conditions.append("l.assigned_membership_id=:member")
+    elif filters.assigned_to == "my_teams":
+        conditions.append(
+            "EXISTS(SELECT 1 FROM crm.team_memberships mine "
+            "WHERE mine.org_id=l.org_id AND mine.team_id=l.team_id "
+            "AND mine.membership_id=:member)"
+        )
+    elif filters.assigned_to == "me_or_my_teams":
+        conditions.append(
+            "(l.assigned_membership_id=:member OR EXISTS(SELECT 1 "
+            "FROM crm.team_memberships mine WHERE mine.org_id=l.org_id "
+            "AND mine.team_id=l.team_id AND mine.membership_id=:member))"
+        )
+    if filters.q:
+        phone_search = (
+            re.sub(r"\D", "", normalize_phone(filters.q))
+            if re.fullmatch(r"[+0-9()\s.-]+", filters.q)
+            else ""
+        )
+        search_match = (
+            "(l.search_document @@ plainto_tsquery('simple',:q) "
+            "OR position(lower(:q) in lower(l.name))>0 "
+            "OR position(lower(:q) in lower(l.company))>0"
+        )
+        if "leads.pii.view" in current.permissions:
+            search_match += (
+                " OR position(lower(:q) in lower(coalesce(l.email,'')))>0 "
+                "OR (:phone_search<>'' AND position(:phone_search in "
+                "regexp_replace(coalesce(l.phone,''),'[^0-9]','','g'))>0)"
+            )
+            parameters["phone_search"] = phone_search
+        conditions.append(search_match + ")")
     for enabled, condition, key, value in (
-        (bool(filters.q), "l.search_document @@ plainto_tsquery('simple',:q)", "q", filters.q),
         (filters.status_id is not None, "l.status_id=:status", "status", filters.status_id),
         (bool(filters.source), "l.source_provider=:source", "source", filters.source),
         (
@@ -127,4 +165,6 @@ def filter_conditions(current: Principal, filters: LeadFilters) -> tuple[list[st
         if enabled:
             conditions.append(condition)
             parameters[key] = value
+    if filters.q:
+        parameters["q"] = filters.q
     return conditions, parameters

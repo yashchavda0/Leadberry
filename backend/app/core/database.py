@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 
 from .settings import Settings
 
-SCHEMA_REVISION = "0023_platform_administration"
+SCHEMA_REVISION = "0025_auth_rate_limit_cleanup"
 
 
 def create_database_engine(settings: Settings) -> AsyncEngine:

@@ -487,9 +487,12 @@ select.select, select.input, .select { appearance: none; -webkit-appearance: non
 .ov-all { max-height: 60vh; overflow-y: auto; }
 .ov-all .override-group + .override-group { margin-top: 14px; }
 
-.pl-root { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: #ffffff; }
-.pl-box { width: min(360px, 80vw); display: flex; flex-direction: column; gap: 10px; }
-.pl-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 500; color: var(--text); }
-.pl-percent { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-.pl-track { height: 4px; border-radius: 999px; background: #f3f3f3; overflow: hidden; }
-.pl-bar { display: block; height: 100%; border-radius: 999px; background: #111111; }
+.pl-root { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 24px; background: radial-gradient(circle at 15% 20%, #ddd6fe 0, transparent 38%), radial-gradient(circle at 85% 80%, #fbcfe8 0, transparent 40%), radial-gradient(circle at 80% 15%, #bae6fd 0, transparent 30%), linear-gradient(160deg, #f5f3ff, #faf5ff 55%, #eef2ff); }
+.pl-box { width: min(360px, 80vw); display: flex; flex-direction: column; gap: 12px; padding: 28px 26px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); box-shadow: 0 18px 40px #6d28d91f; }
+.pl-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; font-weight: 600; color: var(--primary-dark); }
+.pl-percent { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.pl-track { height: 8px; border-radius: 999px; background: #ede9fe; overflow: hidden; }
+.pl-bar { position: relative; display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #a78bfa, var(--primary), var(--primary-dark)); overflow: hidden; }
+.pl-bar::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #ffffff66, transparent); transform: translateX(-100%); animation: pl-shimmer 1.6s ease-in-out infinite; }
+@keyframes pl-shimmer { to { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .pl-bar::after { animation: none; } }

@@ -392,6 +392,8 @@ h3 { font-size: 15px; }
 .lead-status-editor-title .eyebrow { margin-bottom: 4px; }
 .lead-status-editor-title h2 { margin: 0; font-size: 18px; }
 .lead-current-status { display: grid; gap: 6px; justify-items: end; }
+.lead-status-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+.lead-status-field { display: grid; gap: 7px; min-width: 0; }
 .lead-status-select-label { font-size: 14px; font-weight: 600; }
 .lead-status-select-trigger { width: 100%; max-width: 520px; min-width: 0; min-height: 44px; }
 .lead-status-select-option { display: inline-flex; align-items: center; gap: 9px; }
@@ -421,6 +423,7 @@ h3 { font-size: 15px; }
   .lead-status-editor { padding: 16px; }
   .lead-status-editor-heading { align-items: flex-start; }
   .lead-current-status { justify-items: start; }
+  .lead-status-fields { grid-template-columns: minmax(0, 1fr); }
   .lead-status-select-trigger, .lead-status-followup { max-width: none; }
   .leads-table-area { margin: 8px 8px 0; }
   .leads-table-area .scroll-area-viewport { max-height: calc(100vh - 300px); }
@@ -481,6 +484,12 @@ h3 { font-size: 15px; }
 .auth-container.verify-page { grid-template-columns: 1fr; place-items: center; align-content: center; padding: 24px; background: radial-gradient(circle at 15% 20%, #ddd6fe 0, transparent 38%), radial-gradient(circle at 85% 80%, #fbcfe8 0, transparent 40%), radial-gradient(circle at 80% 15%, #bae6fd 0, transparent 30%), linear-gradient(160deg, #f5f3ff, #faf5ff 55%, #eef2ff); }
 .verify-card { display: grid; justify-items: center; align-content: start; gap: 12px; width: 100%; max-width: 440px; padding: 36px 32px; text-align: center; }
 .verify-card > * { margin: 0; }
+.verify-form { display: grid; gap: 12px; width: 100%; text-align: left; margin-top: 4px; }
+.verify-steps { display: flex; gap: 8px; }
+.verify-step-dot { width: 8px; height: 8px; border-radius: 99px; background: #ddd6fe; transition: background .3s ease, width .3s ease; }
+.verify-step-dot.is-active { background: #7c3aed; width: 24px; }
+.verify-otp { text-align: center; font-size: 22px; font-weight: 700; letter-spacing: .4em; padding-left: .4em; }
+.verify-card a.verify-signout { text-decoration: underline; }
 .verify-lead { line-height: 1.5; }
 .verify-icon { display: grid; place-items: center; width: 68px; height: 68px; border-radius: 20px; background: linear-gradient(135deg, #ede9fe, #ddd6fe); color: var(--primary-dark); animation: verify-float 3s ease-in-out infinite; }
 @keyframes verify-float { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-5px) rotate(-4deg); } }

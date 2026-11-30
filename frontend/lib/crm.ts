@@ -119,6 +119,10 @@ export type Identity = {
   access_mode: "full" | "export_only";
   password_change_required: boolean;
   email_verification_required: boolean;
+  session_last_activity_at?: string;
+  session_warning_at?: string;
+  session_expires_at?: string;
+  server_time?: string;
 };
 export type PlatformOrganization = {
   id: string;
@@ -126,7 +130,12 @@ export type PlatformOrganization = {
   name: string;
   status: "active" | "suspended" | "closed";
   subscription_plan: string;
-  subscription_status: "trialing" | "active" | "past_due" | "expired" | "canceled";
+  subscription_status:
+    | "trialing"
+    | "active"
+    | "past_due"
+    | "expired"
+    | "canceled";
   subscription_started_at: string | null;
   subscription_ends_at: string | null;
   export_access_until: string | null;
@@ -369,9 +378,12 @@ export type Dashboard = {
 const messages: Record<string, string> = {
   authentication_required: "Please sign in to continue.",
   invalid_credentials: "The organization, email or password is incorrect.",
-  invalid_or_expired_code: "The code is incorrect, expired, or has too many attempts. Request a new code.",
-  email_delivery_unavailable: "Email delivery is unavailable. Try again later or contact your administrator.",
-  email_not_configured: "Email delivery is not configured. Contact your administrator.",
+  invalid_or_expired_code:
+    "The code is incorrect, expired, or has too many attempts. Request a new code.",
+  email_delivery_unavailable:
+    "Email delivery is unavailable. Try again later or contact your administrator.",
+  email_not_configured:
+    "Email delivery is not configured. Contact your administrator.",
   email_verification_required: "Verify your email address to continue.",
   too_many_attempts: "Too many attempts. Please wait before trying again.",
   invalid_session: "Your session has expired. Please sign in again.",

@@ -24,7 +24,6 @@ GROUPS = {
         "/auth/email-verification/confirm": {"post"},
         "/auth/password-reset/request": {"post"},
         "/auth/password-reset/confirm": {"post"},
-        "/auth/session/activity": {"post"},
         "/auth/me": {"get"},
         "/auth/profile": {"get", "put"},
     },
@@ -39,7 +38,6 @@ GROUPS = {
     },
     "Members and invitations": {
         "/memberships": {"get"},
-        "/memberships/session-activity": {"get"},
         "/memberships/{membership_id}": {"put", "delete"},
         "/memberships/{membership_id}/invitation": {"get"},
         "/invitations": {"post"},
@@ -52,9 +50,7 @@ GROUPS = {
         "/platform/organizations/{organization_id}": {"get", "put"},
         "/platform/organizations/{organization_id}/users": {"get"},
         "/platform/organizations/{organization_id}/users/{membership_id}": {"put"},
-        "/platform/organizations/{organization_id}/users/{membership_id}/generate-password": {
-            "post"
-        },
+        "/platform/organizations/{organization_id}/users/{membership_id}/generate-password": {"post"},
         "/platform/audit": {"get"},
     },
     "Leads": {

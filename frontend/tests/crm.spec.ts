@@ -1119,6 +1119,8 @@ test("landing selection respects permission revocation and role-only management 
     data_scope: "own",
     permissions: ["dashboard.view", "leads.view"],
     landing_page: "/leads",
+    access_mode: "full",
+    password_change_required: false,
   };
   expect(homeFor(identity)).toBe("/leads");
   expect(homeFor({ ...identity, permissions: ["dashboard.view"] })).toBe("/");

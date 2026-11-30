@@ -1,3 +1,5 @@
+from datetime import date
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
@@ -58,6 +60,78 @@ async def memberships(
             "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
             "total": total,
         }
+
+
+@router.get("/memberships/session-activity")
+async def session_activity_report(
+    request: Request,
+    user: User,
+    day: date | None = Query(None),
+    membership_id: UUID | None = Query(None),
+    status: Literal["all", "active", "offline"] = Query("all"),
+):
+    if "users.view" not in user.permissions:
+        raise AccessError(403, "permission_denied")
+    async with tenant_transaction(identity(request).engine, user.org_id) as connection:
+        timezone = await connection.scalar(
+            text("SELECT timezone FROM crm.organizations WHERE id=:org"),
+            {"org": user.org_id},
+        )
+        selected_day = await connection.scalar(
+            text("SELECT COALESCE(CAST(:day AS date),(now() AT TIME ZONE :zone)::date)"),
+            {"day": day, "zone": timezone or "UTC"},
+        )
+        rows = (
+            (
+                await connection.execute(
+                    text(
+                        "WITH boundaries AS (SELECT "
+                        "(COALESCE(CAST(:day AS date),(now() AT TIME ZONE :zone)::date)::timestamp AT TIME ZONE :zone) AS start_at, "
+                        "(((COALESCE(CAST(:day AS date),(now() AT TIME ZONE :zone)::date)+1)::timestamp) AT TIME ZONE :zone) AS end_at), "
+                        "sessions AS (SELECT s.id,s.membership_id,s.created_at,s.active_seconds,s.last_activity_at,"
+                        "CASE WHEN s.ended_at IS NOT NULL THEN s.ended_at "
+                        "WHEN s.revoked_at IS NOT NULL THEN s.revoked_at "
+                        "WHEN s.last_activity_at+make_interval(secs=>:timeout)<=now() THEN s.last_activity_at+make_interval(secs=>:timeout) "
+                        "WHEN s.expires_at<=now() THEN s.expires_at END AS effective_end,"
+                        "CASE WHEN s.end_reason IS NOT NULL THEN s.end_reason "
+                        "WHEN s.revoked_at IS NOT NULL THEN 'revoked' "
+                        "WHEN s.last_activity_at+make_interval(secs=>:timeout)<=now() THEN 'idle_timeout' "
+                        "WHEN s.expires_at<=now() THEN 'expired' END AS effective_reason "
+                        "FROM crm.auth_sessions s WHERE s.org_id=:org), "
+                        "daily AS (SELECT se.*,"
+                        "COALESCE((SELECT d.active_seconds FROM crm.session_activity_days d "
+                        "WHERE d.org_id=:org AND d.session_id=se.id AND d.activity_day=COALESCE(CAST(:day AS date),(now() AT TIME ZONE :zone)::date)),"
+                        "CASE WHEN (se.created_at AT TIME ZONE :zone)::date=COALESCE(CAST(:day AS date),(now() AT TIME ZONE :zone)::date) THEN se.active_seconds ELSE 0 END,0)::bigint AS daily_seconds "
+                        "FROM sessions se JOIN boundaries b ON TRUE "
+                        "WHERE se.created_at<b.end_at AND COALESCE(se.effective_end,now())>=b.start_at), "
+                        "summary AS (SELECT membership_id,min(created_at) AS login_at,max(effective_end) AS logout_at,"
+                        "max(last_activity_at) FILTER(WHERE effective_end IS NULL) AS last_activity_at,"
+                        "count(*) AS session_count,count(*) FILTER(WHERE effective_end IS NULL) AS active_sessions,"
+                        "sum(daily_seconds)::bigint AS active_seconds FROM daily GROUP BY membership_id) "
+                        "SELECT m.id AS membership_id,m.display_name,u.email,m.is_owner,"
+                        "su.login_at,CASE WHEN su.active_sessions>0 THEN NULL ELSE su.logout_at END AS logout_at,"
+                        "su.last_activity_at,now() AS server_time,su.session_count,su.active_sessions,su.active_seconds "
+                        "FROM summary su JOIN crm.organization_memberships m ON m.org_id=:org AND m.id=su.membership_id "
+                        "JOIN crm.app_users u ON u.id=m.user_id "
+                        "WHERE m.is_owner=false "
+                        "AND (CAST(:membership_id AS uuid) IS NULL OR m.id=:membership_id) "
+                        "AND (:status='all' OR (:status='active' AND su.active_sessions>0) OR (:status='offline' AND su.active_sessions=0)) "
+                        "ORDER BY su.active_sessions DESC,m.display_name,u.email"
+                    ),
+                    {
+                        "org": user.org_id,
+                        "day": day,
+                        "zone": timezone or "UTC",
+                        "timeout": request.app.state.configuration.idle_timeout_seconds,
+                        "membership_id": membership_id,
+                        "status": status,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return {"date": selected_day.isoformat(), "timezone": timezone or "UTC", "data": [dict(row) for row in rows]}
 
 
 @router.put("/memberships/{membership_id}")

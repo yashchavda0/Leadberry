@@ -1,6 +1,6 @@
 ﻿"use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import Roles from "@/components/Roles";
@@ -32,6 +32,7 @@ function UserManagement() {
   const tabs = [
     { id: "users", label: "Users", allowed: can("users.view") },
     { id: "teams", label: "Teams", allowed: Boolean(identity?.is_owner && can("users.manage")) },
+    { id: "activity", label: "Session activity", allowed: can("users.view") },
     { id: "roles", label: "Roles", allowed: can("roles.view") },
     { id: "permissions", label: "Permissions", allowed: can("roles.view") },
   ].filter(tab => tab.allowed);
@@ -39,7 +40,7 @@ function UserManagement() {
   if (!tabs.length) return <Guard permission="users.view"><></></Guard>;
   return <><div className="page-header"><div><span className="eyebrow">YOUR ORGANIZATION</span><h1>User management</h1><p className="muted">Manage users, teams, reporting roles and permissions in one place.</p></div></div>
     <nav className="management-tabs" aria-label="User management sections">{tabs.map(tab => <Link key={tab.id} href={`/users?tab=${tab.id}`} aria-current={active === tab.id ? "page" : undefined}>{tab.label}</Link>)}</nav>
-    {!tabs.some(tab => tab.id === active) ? <div className="card"><h2>Access restricted</h2><p>This management section is unavailable for your access.</p></div> : active === "users" ? <Users /> : active === "teams" ? <Teams /> : <Roles key={active} permissionsOnly={active === "permissions"} />}
+    {!tabs.some(tab => tab.id === active) ? <div className="card"><h2>Access restricted</h2><p>This management section is unavailable for your access.</p></div> : active === "users" ? <Users /> : active === "teams" ? <Teams /> : active === "activity" ? <SessionActivity /> : <Roles key={active} permissionsOnly={active === "permissions"} />}
   </>;
 }
 function Users() {
@@ -92,6 +93,60 @@ function Users() {
       ] satisfies ColumnDef<Member, unknown>[]} />
   </>;
 }
+type SessionActivityRow = {
+  membership_id: string; display_name: string; email: string; is_owner: boolean;
+  login_at: string; logout_at: string | null; active_seconds: number;
+  last_activity_at: string | null; server_time: string; session_count: number; active_sessions: number;
+};
+function duration(value: number) {
+  const safe = Number.isFinite(value) ? value : 0;
+  const seconds = Math.max(0, Math.floor(safe));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  return hours ? `${hours}h ${minutes}m ${remainder}s` : `${minutes}m ${remainder}s`;
+}
+function liveSeconds(row: SessionActivityRow, now: number, clockOffset: number) {
+  const stored = Number(row.active_seconds);
+  const active = Number.isFinite(stored) ? stored : 0;
+  if (!row.active_sessions) return active;
+  const lastActivity = new Date(row.last_activity_at || "").getTime();
+  if (!Number.isFinite(lastActivity) || !Number.isFinite(clockOffset)) return active;
+  const pending = Math.min(60, Math.max(0, (now + clockOffset - lastActivity) / 1000));
+  return active + Math.floor(pending);
+}
+function SessionActivity() {
+  const [day, setDay] = useState("");
+  const [employee, setEmployee] = useState("");
+  const [status, setStatus] = useState("all");
+  const [now, setNow] = useState(Date.now());
+  const [clockOffset, setClockOffset] = useState(0);
+  const members = useResource<{ data: Member[] }>("/memberships");
+  const query = new URLSearchParams();
+  if (day) query.set("day", day);
+  if (employee) query.set("membership_id", employee);
+  if (status !== "all") query.set("status", status);
+  const report = useResource<{ date: string; timezone: string; data: SessionActivityRow[] }>(`/memberships/session-activity${query.toString() ? `?${query}` : ""}`, true);
+  const rows = report.data?.data || [];
+  useEffect(() => {
+    if (rows[0]) setClockOffset(new Date(rows[0].server_time).getTime() - Date.now());
+  }, [rows]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const refresh = window.setInterval(report.reload, 15000);
+    return () => { window.clearInterval(timer); window.clearInterval(refresh); };
+  }, [report.reload]);
+  const total = rows.reduce((sum, row) => sum + liveSeconds(row, now, clockOffset), 0);
+  const activeEmployees = rows.filter(row => row.active_sessions > 0).length;
+  const employees = (members.data?.data || []).filter(member => member.status === "active" && !member.is_owner);
+  return <section className="card"><div className="page-header"><div><h2>Employee session activity</h2><p className="muted">Combined daily login and active time in {report.data?.timezone || "the workspace timezone"}.</p></div><Button type="button" variant="outline" disabled={report.loading} onClick={report.reload}><Icon name="refresh" />{report.loading ? "Refreshing..." : "Refresh"}</Button></div>
+    <div className="session-activity-filters"><Field label="Date"><input className="input" type="date" value={day || report.data?.date || ""} onChange={event => setDay(event.target.value)} /></Field><Field label="Employee"><select className="input" value={employee} onChange={event => setEmployee(event.target.value)}><option value="">All employees</option>{employees.map(member => <option key={member.id} value={member.id}>{member.display_name} ({member.email})</option>)}</select></Field><Field label="Status"><select className="input" value={status} onChange={event => setStatus(event.target.value)}><option value="all">All</option><option value="active">Active now</option><option value="offline">Offline</option></select></Field></div>
+    <ErrorNotice error={report.error} />
+    <div className="session-activity-summary"><div><span>Employees</span><strong>{rows.length}</strong></div><div><span>Active now</span><strong>{activeEmployees}</strong></div><div><span>Total active time</span><strong>{duration(total)}</strong></div></div>
+    {report.loading && !rows.length ? <Loading /> : <div className="session-activity-table-wrap"><table className="lead-attribute-table session-activity-table"><thead><tr className="lead-attribute-columns-head"><th>Employee</th><th>First login</th><th>Last logout</th><th>Sessions</th><th>Active time</th><th>Status</th></tr></thead><tbody>{rows.length ? rows.map(row => <tr key={row.membership_id}><td><strong>{row.display_name}</strong><small className="muted">{row.email}</small></td><td>{formatDateTime(row.login_at, report.data?.timezone || "UTC")}</td><td>{row.logout_at ? formatDateTime(row.logout_at, report.data?.timezone || "UTC") : "-"}</td><td>{row.session_count}</td><td aria-live="off">{duration(liveSeconds(row, now, clockOffset))}</td><td><Badge variant={row.active_sessions ? "success" : "outline"}>{row.active_sessions ? "Active now" : "Offline"}</Badge></td></tr>) : <tr><td colSpan={6} className="lead-attribute-empty">No employee activity for these filters.</td></tr>}</tbody></table></div>}
+  </section>;
+}
+function formatDateTime(value: string, timeZone: string) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone }).format(new Date(value)); }
 function InviteEditor({ onClose, onCreated }: { onClose: () => void; onCreated?: (memberId: string) => void }) {
   const [roles, setRoles] = useState<string[]>([]);
   const [token, setToken] = useState("");

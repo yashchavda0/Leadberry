@@ -146,6 +146,11 @@ async def confirm_password_reset(body: PasswordResetConfirm, request: Request):
     )
 
 
+@router.post("/session/activity")
+async def session_activity(request: Request, user: User):
+    return await identity(request).touch_session(user)
+
+
 @router.get("/me")
 async def me(request: Request, user: User):
     async with tenant_transaction(
@@ -163,6 +168,7 @@ async def me(request: Request, user: User):
             .mappings()
             .one()
         )
+    timing = await identity(request).session_timing(user)
     return {
         "organization_id": user.org_id,
         "membership_id": user.member_id,
@@ -175,6 +181,7 @@ async def me(request: Request, user: User):
         "access_mode": user.access_mode,
         "password_change_required": user.password_change_required,
         "email_verification_required": user.email_verification_required,
+        **timing,
     }
 
 

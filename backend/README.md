@@ -269,6 +269,11 @@ Enquiry/custom fields are also redacted because they can contain contact data.
   before using the workspace. Codes expire after ten minutes, allow five incorrect
   attempts, and can be reissued. A successful password reset revokes active CRM
   sessions across all organizations. Platform operator login is separate.
+- Session inactivity is enforced by the server. After ten minutes without a user
+  interaction the UI opens a five-minute warning; continuing sends a synchronized
+  heartbeat, while closing the warning or reaching the deadline ends the session.
+  `IDLE_WARNING_SECONDS` and `IDLE_TIMEOUT_SECONDS` configure those deadlines.
+  Owners can review login, logout and active time per employee under Session activity.
 - Owners always receive all permissions and all-organization scope. An active
   organization cannot lose its final active Owner.
 - Non-Owner permissions combine active roles; direct deny wins over role grants.

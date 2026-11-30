@@ -16,6 +16,8 @@ export const NAV: { href: string; label: string; permission: string; icon: IconN
   { href: "/intake", label: "Lead intake", permission: "api_keys.manage", icon: "plug" },
   { href: "/reports", label: "Reports", permission: "reports.view", icon: "chart" },
   { href: "/settings", label: "Organization", permission: "settings.view", icon: "building" },
+  { href: "/settings/lead-statuses", label: "Lead statuses", permission: "settings.view", icon: "check" },
+  { href: "/settings/lead-fields", label: "Custom fields", permission: "settings.view", icon: "edit" },
 ];
 const STORAGE_KEY = "crm.sidebar-collapsed";
 
@@ -38,7 +40,7 @@ export default function Sidebar() {
       </div>
       <span className="nav-section nav-label">Menu</span>
       <nav className="nav" aria-label="Main">
-        {NAV.filter(link => can(link.permission) || link.href === "/users" && can("roles.view") || link.href === "/intake" && can("assignment_rules.manage")).map(link => item(link.href, link.label, link.icon, link.href === "/" ? pathname === "/" : pathname.startsWith(link.href)))}
+        {NAV.filter(link => can(link.permission) || link.href === "/users" && can("roles.view") || link.href === "/intake" && can("assignment_rules.manage")).map(link => item(link.href, link.label, link.icon, ["/", "/settings"].includes(link.href) ? pathname === link.href : pathname.startsWith(link.href)))}
       </nav>
       <div className="sidebar-footer">
         <span className="nav-section nav-label">Account</span>

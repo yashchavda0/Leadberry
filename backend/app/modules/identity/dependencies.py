@@ -40,6 +40,7 @@ async def principal(
     if user.email_verification_required and request.url.path not in (
         "/api/v1/auth/me",
         "/api/v1/auth/logout",
+        "/api/v1/auth/session/activity",
         "/api/v1/auth/email-verification/request",
         "/api/v1/auth/email-verification/confirm",
     ):
@@ -48,6 +49,7 @@ async def principal(
         "/api/v1/auth/me",
         "/api/v1/auth/password",
         "/api/v1/auth/logout",
+        "/api/v1/auth/session/activity",
         "/api/v1/auth/email-verification/request",
         "/api/v1/auth/email-verification/confirm",
     ):
@@ -59,6 +61,7 @@ async def principal(
         not in (
             "/api/v1/auth/logout",
             "/api/v1/auth/password",
+            "/api/v1/auth/session/activity",
             "/api/v1/auth/email-verification/request",
             "/api/v1/auth/email-verification/confirm",
         )

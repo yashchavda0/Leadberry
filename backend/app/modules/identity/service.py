@@ -275,9 +275,17 @@ async def validate_roles(
 
 
 class IdentityService:
-    def __init__(self, engine: AsyncEngine, session_hours: int) -> None:
+    def __init__(
+        self,
+        engine: AsyncEngine,
+        session_hours: int,
+        idle_warning_seconds: int = 600,
+        idle_timeout_seconds: int = 900,
+    ) -> None:
         self.engine = engine
         self.session_hours = session_hours
+        self.idle_warning_seconds = idle_warning_seconds
+        self.idle_timeout_seconds = idle_timeout_seconds
         self.passwords = PasswordService()
 
     async def throttle(self, key: str, limit: int) -> None:
@@ -499,7 +507,7 @@ class IdentityService:
                 (
                     await connection.execute(
                         text(
-                            "SELECT s.membership_id,s.csrf_token_hash FROM crm.auth_sessions s "
+                            "SELECT s.membership_id,s.csrf_token_hash,s.last_activity_at FROM crm.auth_sessions s "
                             "JOIN crm.session_refresh_tokens t ON t.org_id=s.org_id AND t.session_id=s.id "
                             "WHERE s.org_id=:org AND s.id=:session AND t.token_hash=:hash "
                             "AND t.consumed_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>now() "
@@ -513,45 +521,144 @@ class IdentityService:
             )
             if row is None:
                 raise AccessError(401, "invalid_session")
-            if csrf is not None and not secrets.compare_digest(
+            expired = row["last_activity_at"] <= datetime.now(timezone.utc) - timedelta(
+                seconds=self.idle_timeout_seconds
+            )
+            if expired:
+                await connection.execute(
+                    text(
+                        "UPDATE crm.auth_sessions SET revoked_at=now(),ended_at=now(),end_reason='idle_timeout' "
+                        "WHERE org_id=:org AND id=:session AND ended_at IS NULL"
+                    ),
+                    {"org": org, "session": session},
+                )
+                await audit(connection, org, row["membership_id"], "session.idle_expired", session)
+            principal_result = None
+            if not expired and csrf is not None and not secrets.compare_digest(
                 bytes(row["csrf_token_hash"]), digest(csrf)
             ):
                 raise AccessError(403, "invalid_csrf")
-            owner, codes, scope, user = await effective_access(
-                connection, org, row["membership_id"]
-            )
-            access_mode = await organization_access_mode(connection, org)
-            if await connection.scalar(
+            if not expired:
+                owner, codes, scope, user = await effective_access(
+                    connection, org, row["membership_id"]
+                )
+            access_mode = None if expired else await organization_access_mode(connection, org)
+            if not expired and await connection.scalar(
                 text(
                     "SELECT require_mfa FROM crm.organization_settings WHERE org_id=:org"
                 ),
                 {"org": org},
             ):
                 raise AccessError(403, "mfa_required_not_available")
-            account = (
+            if not expired:
+                account = (
+                    (
+                        await connection.execute(
+                            text(
+                                "SELECT password_change_required,email_verified_at IS NULL AS email_verification_required FROM crm.app_users WHERE id=:user"
+                            ),
+                            {"user": user},
+                        )
+                    )
+                    .mappings()
+                    .one()
+                )
+                principal_result = Principal(
+                    org,
+                    row["membership_id"],
+                    session,
+                    user,
+                    owner,
+                    codes,
+                    scope,
+                    access_mode,
+                    bool(account["password_change_required"]),
+                    bool(account["email_verification_required"]),
+                )
+        if expired:
+            raise AccessError(401, "idle_session_expired")
+        return principal_result
+
+    async def session_timing(self, principal: Principal) -> dict:
+        async with tenant_transaction(self.engine, principal.org_id) as connection:
+            row = (
                 (
                     await connection.execute(
                         text(
-                            "SELECT password_change_required,email_verified_at IS NULL AS email_verification_required FROM crm.app_users WHERE id=:user"
+                            "SELECT last_activity_at,now() AS server_time FROM crm.auth_sessions "
+                            "WHERE org_id=:org AND id=:session AND revoked_at IS NULL"
                         ),
-                        {"user": user},
+                        {"org": principal.org_id, "session": principal.session_id},
                     )
                 )
                 .mappings()
-                .one()
+                .one_or_none()
             )
-            return Principal(
-                org,
-                row["membership_id"],
-                session,
-                user,
-                owner,
-                codes,
-                scope,
-                access_mode,
-                bool(account["password_change_required"]),
-                bool(account["email_verification_required"]),
+        if row is None:
+            raise AccessError(401, "invalid_session")
+        return {
+            "session_last_activity_at": row["last_activity_at"].isoformat(),
+            "session_warning_at": (
+                row["last_activity_at"]
+                + timedelta(seconds=self.idle_warning_seconds)
+            ).isoformat(),
+            "session_expires_at": (
+                row["last_activity_at"]
+                + timedelta(seconds=self.idle_timeout_seconds)
+            ).isoformat(),
+            "server_time": row["server_time"].isoformat(),
+        }
+
+    async def touch_session(self, principal: Principal) -> dict:
+        async with tenant_transaction(self.engine, principal.org_id) as connection:
+            activity = (
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT s.last_activity_at,o.timezone,"
+                            "LEAST(60,GREATEST(0,EXTRACT(EPOCH FROM now()-s.last_activity_at)))::bigint AS seconds,"
+                            "(now() AT TIME ZONE o.timezone)::date AS activity_day "
+                            "FROM crm.auth_sessions s JOIN crm.organizations o ON o.id=s.org_id "
+                            "WHERE s.org_id=:org AND s.id=:session AND s.revoked_at IS NULL "
+                            "AND s.last_activity_at>now()-make_interval(secs=>:timeout) FOR UPDATE OF s"
+                        ),
+                        {
+                            "org": principal.org_id,
+                            "session": principal.session_id,
+                            "timeout": self.idle_timeout_seconds,
+                        },
+                    )
+                )
+                .mappings()
+                .one_or_none()
             )
+            if activity is not None:
+                seconds = int(activity["seconds"])
+                await connection.execute(
+                    text(
+                        "UPDATE crm.auth_sessions SET active_seconds=active_seconds+:seconds,last_activity_at=now() "
+                        "WHERE org_id=:org AND id=:session"
+                    ),
+                    {"org": principal.org_id, "session": principal.session_id, "seconds": seconds},
+                )
+                if seconds:
+                    await connection.execute(
+                        text(
+                            "INSERT INTO crm.session_activity_days(org_id,session_id,activity_day,active_seconds) "
+                            "VALUES(:org,:session,:day,:seconds) "
+                            "ON CONFLICT(org_id,session_id,activity_day) DO UPDATE SET "
+                            "active_seconds=crm.session_activity_days.active_seconds+EXCLUDED.active_seconds"
+                        ),
+                        {
+                            "org": principal.org_id,
+                            "session": principal.session_id,
+                            "day": activity["activity_day"],
+                            "seconds": seconds,
+                        },
+                    )
+        if activity is None:
+            raise AccessError(401, "idle_session_expired")
+        return await self.session_timing(principal)
 
     async def refresh(self, token: str, csrf: str) -> tuple[str, str]:
         try:
@@ -571,9 +678,10 @@ class IdentityService:
                         text(
                             "SELECT s.membership_id,s.csrf_token_hash,s.revoked_at,s.expires_at,t.consumed_at "
                             "FROM crm.auth_sessions s JOIN crm.session_refresh_tokens t ON t.org_id=s.org_id AND t.session_id=s.id "
-                            "WHERE s.org_id=:org AND s.id=:session AND t.token_hash=:hash FOR UPDATE OF s,t"
+                            "WHERE s.org_id=:org AND s.id=:session AND t.token_hash=:hash "
+                            "AND s.last_activity_at>now()-make_interval(secs=>:timeout) FOR UPDATE OF s,t"
                         ),
-                        {"org": org, "session": session, "hash": digest(token)},
+                        {"org": org, "session": session, "hash": digest(token), "timeout": self.idle_timeout_seconds},
                     )
                 )
                 .mappings()
@@ -641,7 +749,9 @@ class IdentityService:
         async with tenant_transaction(self.engine, principal.org_id) as connection:
             await connection.execute(
                 text(
-                    "UPDATE crm.auth_sessions SET revoked_at=now() WHERE org_id=:org AND id=:id"
+                    "UPDATE crm.auth_sessions SET revoked_at=COALESCE(revoked_at,now()),"
+                    "ended_at=COALESCE(ended_at,now()),end_reason=COALESCE(end_reason,'logout') "
+                    "WHERE org_id=:org AND id=:id"
                 ),
                 {"org": principal.org_id, "id": principal.session_id},
             )

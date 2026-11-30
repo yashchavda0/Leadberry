@@ -2,10 +2,13 @@
 
 import { useState } from "react";
 import { Guard, useSession } from "@/components/Session";
+import { Badge } from "@/components/ui/badge";
 import { ErrorNotice, Field, Loading } from "@/components/Ui";
 import { useNotify } from "@/components/Notifications";
 import { crm, errorMessage, type LeadCustomField } from "@/lib/crm";
 import { useResource } from "@/lib/hooks";
+
+const FIELD_TYPE_LABELS: Record<string, string> = { text: "Text", number: "Number", boolean: "Yes / no", select: "Single select" };
 
 export default function LeadFieldsPage() {
   return <Guard permission="settings.view"><LeadFields /></Guard>;
@@ -48,12 +51,14 @@ function LeadFields() {
 function FieldEditor({ field, canEdit, busy, onSave }: {
   field: LeadCustomField; canEdit: boolean; busy: boolean; onSave: (event: React.FormEvent<HTMLFormElement>) => void;
 }) {
-  return <form className="lead-custom-field-row" onSubmit={onSave}><div className="field-key"><strong>{field.label}</strong><code>{field.field_key}</code></div>
+  return <form className="lead-custom-field-row" onSubmit={onSave}>
+    <div className="lead-custom-field-head"><div className="field-key"><strong>{field.label}</strong><code>{field.field_key}</code></div>
+      <div className="lead-custom-field-badges"><Badge variant="outline">{FIELD_TYPE_LABELS[field.field_type] || field.field_type}</Badge><Badge variant={field.is_active ? "success" : "warning"} dot>{field.is_active ? "Active" : "Inactive"}</Badge></div></div>
     <div className="form-grid"><Field label="Label"><input className="input" name="label" defaultValue={field.label} required maxLength={100} disabled={!canEdit} /></Field>
       <Field label="Type"><select className="select" name="field_type" defaultValue={field.field_type} disabled={!canEdit}><option value="text">Text</option><option value="number">Number</option><option value="boolean">Yes / no</option><option value="select">Single select</option></select></Field>
       <Field label="Display order"><input className="input" type="number" name="position" min="0" max="10000" defaultValue={field.position} required disabled={!canEdit} /></Field>
       <Field label="Options" hint="One option per line; used for single-select fields."><textarea className="input" name="options" rows={3} defaultValue={field.options.join("\n")} disabled={!canEdit} /></Field>
       <label className="check-row"><input name="is_active" type="checkbox" defaultChecked={field.is_active} disabled={!canEdit} />Active</label>
-    </div>{canEdit && <button className="btn" disabled={busy}>Save field</button>}
+    </div>{canEdit && <div className="lead-custom-field-footer"><button className="btn btn-primary" disabled={busy}>{busy ? "Saving..." : "Save field"}</button></div>}
   </form>;
 }

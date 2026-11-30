@@ -59,7 +59,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.redis = resources.redis
         if resources.identity_engine is not None:
             app.state.identity_service = IdentityService(
-                resources.identity_engine, configuration.session_hours
+                resources.identity_engine,
+                configuration.session_hours,
+                configuration.idle_warning_seconds,
+                configuration.idle_timeout_seconds,
             )
         await resources.start()
         try:

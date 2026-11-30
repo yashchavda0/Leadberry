@@ -126,12 +126,7 @@ export type PlatformOrganization = {
   name: string;
   status: "active" | "suspended" | "closed";
   subscription_plan: string;
-  subscription_status:
-    | "trialing"
-    | "active"
-    | "past_due"
-    | "expired"
-    | "canceled";
+  subscription_status: "trialing" | "active" | "past_due" | "expired" | "canceled";
   subscription_started_at: string | null;
   subscription_ends_at: string | null;
   export_access_until: string | null;
@@ -374,12 +369,9 @@ export type Dashboard = {
 const messages: Record<string, string> = {
   authentication_required: "Please sign in to continue.",
   invalid_credentials: "The organization, email or password is incorrect.",
-  invalid_or_expired_code:
-    "The code is incorrect, expired, or has too many attempts. Request a new code.",
-  email_delivery_unavailable:
-    "Email delivery is unavailable. Try again later or contact your administrator.",
-  email_not_configured:
-    "Email delivery is not configured. Contact your administrator.",
+  invalid_or_expired_code: "The code is incorrect, expired, or has too many attempts. Request a new code.",
+  email_delivery_unavailable: "Email delivery is unavailable. Try again later or contact your administrator.",
+  email_not_configured: "Email delivery is not configured. Contact your administrator.",
   email_verification_required: "Verify your email address to continue.",
   too_many_attempts: "Too many attempts. Please wait before trying again.",
   invalid_session: "Your session has expired. Please sign in again.",
@@ -432,9 +424,8 @@ const messages: Record<string, string> = {
     "System status names, types, and active state cannot be changed.",
   default_status_required:
     "The organization must keep one active default lead status.",
-  status_unchanged: "The lead is already in this status. Choose a different status.",
   lead_status_in_use:
-    "Leads still use this status, so it can be deactivated but not deleted. Move those leads first.",
+    "This status is used by existing leads and cannot be deactivated.",
   invalid_required_field:
     "Choose an existing active lead field for this status requirement.",
   custom_field_required_by_status:

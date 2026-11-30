@@ -24,6 +24,7 @@ GROUPS = {
         "/auth/email-verification/confirm": {"post"},
         "/auth/password-reset/request": {"post"},
         "/auth/password-reset/confirm": {"post"},
+        "/auth/session/activity": {"post"},
         "/auth/me": {"get"},
         "/auth/profile": {"get", "put"},
     },
@@ -38,6 +39,7 @@ GROUPS = {
     },
     "Members and invitations": {
         "/memberships": {"get"},
+        "/memberships/session-activity": {"get"},
         "/memberships/{membership_id}": {"put", "delete"},
         "/memberships/{membership_id}/invitation": {"get"},
         "/invitations": {"post"},

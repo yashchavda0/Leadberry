@@ -312,3 +312,101 @@ def test_email_verification_and_password_reset(monkeypatch):
             == 204
         )
         assert client.get("/api/v1/organizations/me").status_code == 200
+
+
+def test_session_idle_warning_heartbeat_owner_report_and_expiry():
+    runtime = os.environ.get("TEST_RUNTIME_DATABASE_URL")
+    identity = os.environ.get("TEST_AUTH_DATABASE_URL")
+    admin = os.environ.get("TEST_DATABASE_URL")
+    if not runtime or not identity or not admin:
+        pytest.skip("Requires the disposable PostgreSQL test runner")
+    app = create_app(Settings(
+        database_url=runtime,
+        auth_database_url=identity,
+        app_environment="test",
+        idle_warning_seconds=600,
+        idle_timeout_seconds=900,
+    ))
+    options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    with TestClient(app, backend_options=options) as client:
+        onboard = client.post("/api/v1/organizations/onboard", json={
+            "organization_slug": f"session-{uuid4()}",
+            "organization_name": "Session tracking",
+            "full_name": "Owner",
+            "email": f"{uuid4()}@example.com",
+            "password": "session-password-123",
+        })
+        assert onboard.status_code == 201, onboard.text
+        client.headers["X-CSRF-Token"] = client.cookies["crm_csrf"]
+        current = client.get("/api/v1/auth/me").json()
+        assert current["session_warning_at"] < current["session_expires_at"]
+        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+            connection.execute(
+                "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '61 seconds' WHERE membership_id=%s",
+                (current["membership_id"],),
+            )
+        heartbeat = client.post("/api/v1/auth/session/activity")
+        assert heartbeat.status_code == 200, heartbeat.text
+        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+            activity = connection.execute(
+                "SELECT active_seconds,ended_at,end_reason FROM crm.auth_sessions WHERE membership_id=%s",
+                (current["membership_id"],),
+            ).fetchone()
+            connection.execute(
+                "UPDATE crm.app_users SET email_verified_at=now() WHERE id=%s",
+                (current["user_id"],),
+            )
+        assert activity[0] >= 60 and activity[1:] == (None, None)
+        invitation = client.post("/api/v1/invitations", json={
+            "email": f"{uuid4()}@example.com", "display_name": "Employee"
+        })
+        assert invitation.status_code == 201, invitation.text
+        with TestClient(app, backend_options=options) as employee:
+            accepted = employee.post("/api/v1/auth/accept-invite", json={
+                "invitation_token": invitation.json()["invitation_token"],
+                "password": "employee-password-123",
+            })
+            assert accepted.status_code == 200, accepted.text
+            employee.headers["X-CSRF-Token"] = employee.cookies["crm_csrf"]
+            employee_id = employee.get("/api/v1/auth/me").json()["membership_id"]
+            with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+                connection.execute(
+                    "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '31 seconds' WHERE membership_id=%s",
+                    (employee_id,),
+                )
+            assert employee.post("/api/v1/auth/session/activity").status_code == 200
+            report = client.get("/api/v1/memberships/session-activity")
+            assert report.status_code == 200, report.text
+            summary = report.json()["data"]
+            assert len(summary) == 1
+            assert summary[0]["membership_id"] == employee_id
+            assert summary[0]["display_name"] == "Employee"
+            assert summary[0]["session_count"] == 1
+            assert summary[0]["active_sessions"] == 1
+            assert summary[0]["active_seconds"] >= 31
+            filtered = client.get(
+                "/api/v1/memberships/session-activity",
+                params={"membership_id": employee_id, "status": "active"},
+            ).json()["data"]
+            assert len(filtered) == 1
+            assert filtered[0]["membership_id"] == employee_id
+            assert filtered[0]["session_count"] == summary[0]["session_count"]
+            assert filtered[0]["active_sessions"] == summary[0]["active_sessions"]
+            assert client.get(
+                "/api/v1/memberships/session-activity", params={"status": "offline"}
+            ).json()["data"] == []
+        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+            connection.execute(
+                "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '16 minutes' WHERE membership_id=%s",
+                (current["membership_id"],),
+            )
+        expired = client.get("/api/v1/auth/me")
+        assert expired.status_code == 401
+        assert expired.json()["code"] == "idle_session_expired"
+        assert client.post("/api/v1/auth/refresh").status_code == 401
+        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+            ended = connection.execute(
+                "SELECT ended_at IS NOT NULL,end_reason FROM crm.auth_sessions WHERE membership_id=%s",
+                (current["membership_id"],),
+            ).fetchone()
+        assert ended == (True, "idle_timeout")

@@ -32,7 +32,7 @@ function UserManagement() {
   const tabs = [
     { id: "users", label: "Users", allowed: can("users.view") },
     { id: "teams", label: "Teams", allowed: Boolean(identity?.is_owner && can("users.manage")) },
-    { id: "activity", label: "Session activity", allowed: can("users.view") },
+    { id: "activity", label: "Session activity", allowed: can("audit.view") },
     { id: "roles", label: "Roles", allowed: can("roles.view") },
     { id: "permissions", label: "Permissions", allowed: can("roles.view") },
   ].filter(tab => tab.allowed);

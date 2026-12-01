@@ -70,7 +70,7 @@ async def session_activity_report(
     membership_id: UUID | None = Query(None),
     status: Literal["all", "active", "offline"] = Query("all"),
 ):
-    if "users.view" not in user.permissions:
+    if "audit.view" not in user.permissions:
         raise AccessError(403, "permission_denied")
     async with tenant_transaction(identity(request).engine, user.org_id) as connection:
         timezone = await connection.scalar(

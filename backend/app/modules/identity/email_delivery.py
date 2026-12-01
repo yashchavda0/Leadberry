@@ -4,6 +4,8 @@ import smtplib
 import ssl
 from email.message import EmailMessage
 
+import httpx
+
 from ...core.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -64,48 +66,78 @@ def _html(code: str, heading: str, lead: str) -> str:
 async def send_code(
     settings: Settings, recipient: str, code: str, purpose: str
 ) -> None:
-    if not settings.smtp_host or not settings.smtp_from:
-        raise EmailDeliveryError("SMTP is not configured")
+  if not settings.smtp_from:
+    raise EmailDeliveryError("SMTP_FROM is not configured")
     subject, heading, lead = _copy(purpose)
-    message = EmailMessage()
-    message["From"] = settings.smtp_from
-    message["To"] = recipient
-    message["Subject"] = subject
-    message.set_content(
-        f"Hello,\n\n{lead}\n\nYour code: {code}\n\n"
-        "This code expires 10 minutes after it was first requested. Never share it with anyone.\n\n"
-        "Regards,\nThe LeadBerry Team"
-    )
-    message.add_alternative(_html(code, heading, lead), subtype="html")
+  html = _html(code, heading, lead)
+  text = (
+    f"Hello,\n\n{lead}\n\nYour code: {code}\n\n"
+    "This code expires 10 minutes after it was first requested. Never share it with anyone.\n\n"
+    "Regards,\nThe LeadBerry Team"
+  )
 
-    def deliver() -> None:
-        context = ssl.create_default_context()
-        implicit_tls = settings.smtp_port == 465
-        smtp_connection = (
-            smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10, context=context)
-            if implicit_tls
-            else smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10)
-        )
-        with smtp_connection as smtp:
-            if not implicit_tls:
-                smtp.starttls(context=context)
-            if settings.smtp_username:
-                smtp.login(
-                    settings.smtp_username,
-                    (
-                        settings.smtp_password.get_secret_value()
-                        if settings.smtp_password
-                        else ""
-                    ),
-                )
-            smtp.send_message(message)
-
+  if settings.resend_api_key:
     try:
-        await asyncio.to_thread(deliver)
-    except (OSError, smtplib.SMTPException) as error:
-        logger.warning(
-            "smtp_delivery_failed error_type=%s smtp_status=%s",
-            type(error).__name__,
-            getattr(error, "smtp_code", None),
+      async with httpx.AsyncClient(timeout=10) as client:
+        response = await client.post(
+          "https://api.resend.com/emails",
+          headers={
+            "Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}"
+          },
+          json={
+            "from": settings.smtp_from,
+            "to": [recipient],
+            "subject": subject,
+            "text": text,
+            "html": html,
+          },
         )
-        raise EmailDeliveryError("Email delivery failed") from error
+      response.raise_for_status()
+      return
+    except httpx.HTTPStatusError as error:
+      logger.warning(
+        "resend_delivery_failed status=%s response=%s",
+        error.response.status_code,
+        error.response.text[:500],
+      )
+      raise EmailDeliveryError("Email delivery failed") from error
+    except httpx.HTTPError as error:
+      logger.warning("resend_delivery_failed error_type=%s", type(error).__name__)
+      raise EmailDeliveryError("Email delivery failed") from error
+
+  if not settings.smtp_host:
+    raise EmailDeliveryError("SMTP_HOST or RESEND_API_KEY is not configured")
+  message = EmailMessage()
+  message["From"] = settings.smtp_from
+  message["To"] = recipient
+  message["Subject"] = subject
+  message.set_content(text)
+  message.add_alternative(html, subtype="html")
+
+  def deliver() -> None:
+    context = ssl.create_default_context()
+    implicit_tls = settings.smtp_port == 465
+    smtp_connection = (
+      smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10, context=context)
+      if implicit_tls
+      else smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10)
+    )
+    with smtp_connection as smtp:
+      if not implicit_tls:
+        smtp.starttls(context=context)
+      if settings.smtp_username:
+        smtp.login(
+          settings.smtp_username,
+          settings.smtp_password.get_secret_value() if settings.smtp_password else "",
+        )
+      smtp.send_message(message)
+
+  try:
+    await asyncio.to_thread(deliver)
+  except (OSError, smtplib.SMTPException) as error:
+    logger.warning(
+      "smtp_delivery_failed error_type=%s smtp_status=%s",
+      type(error).__name__,
+      getattr(error, "smtp_code", None),
+    )
+    raise EmailDeliveryError("Email delivery failed") from error

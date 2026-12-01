@@ -272,6 +272,8 @@ h3 { font-size: 15px; }
 .lead-assignment-picker > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lead-filter-primary .lead-assignment-picker { margin-bottom: 0; }
 .lead-filter-primary .lead-assignment-picker > span { font-size: 12px; color: var(--muted); font-weight: 400; }
+.lead-filter-primary .lead-assignment-combo .lead-assignment-input { height: 32px; min-height: 32px; padding: 5px 34px 5px 8px; font-size: 14px; border-radius: 6px; }
+.lead-filter-primary .lead-assignment-toggle { width: 32px; }
 .lead-assignment-options { min-height: 100px; max-height: 320px; overflow-y: auto; }
 .lead-assignment-option { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px; border: 0; border-bottom: 1px solid var(--border); background: white; color: var(--text); text-align: left; cursor: pointer; font: inherit; overflow-wrap: anywhere; }
 .lead-assignment-option:hover, .lead-assignment-option[aria-pressed="true"] { background: #f1f5f9; }

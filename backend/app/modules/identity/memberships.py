@@ -78,7 +78,9 @@ async def session_activity_report(
             {"org": user.org_id},
         )
         selected_day = await connection.scalar(
-            text("SELECT COALESCE(CAST(:day AS date),(now() AT TIME ZONE :zone)::date)"),
+            text(
+                "SELECT COALESCE(CAST(:day AS date),(now() AT TIME ZONE :zone)::date)"
+            ),
             {"day": day, "zone": timezone or "UTC"},
         )
         rows = (
@@ -131,7 +133,11 @@ async def session_activity_report(
             .mappings()
             .all()
         )
-    return {"date": selected_day.isoformat(), "timezone": timezone or "UTC", "data": [dict(row) for row in rows]}
+    return {
+        "date": selected_day.isoformat(),
+        "timezone": timezone or "UTC",
+        "data": [dict(row) for row in rows],
+    }
 
 
 @router.put("/memberships/{membership_id}")

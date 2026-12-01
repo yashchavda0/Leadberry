@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     smtp_password: SecretStr | None = None
     smtp_from: str | None = None
     resend_api_key: SecretStr | None = None
+    brevo_api_key: SecretStr | None = None
     session_hours: int = Field(12, ge=1, le=24)
     idle_warning_seconds: int = Field(600, ge=60, le=3600)
     idle_timeout_seconds: int = Field(900, ge=120, le=7200)

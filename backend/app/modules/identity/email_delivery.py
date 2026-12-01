@@ -3,6 +3,7 @@ import logging
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 import httpx
 
@@ -76,6 +77,43 @@ async def send_code(
         "Regards,\nThe LeadBerry Team"
     )
 
+    if settings.brevo_api_key:
+        sender_name, sender_email = parseaddr(settings.smtp_from)
+        if not sender_email:
+            raise EmailDeliveryError("SMTP_FROM must contain a valid email address")
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={
+                        "api-key": settings.brevo_api_key.get_secret_value(),
+                        "accept": "application/json",
+                        "content-type": "application/json",
+                    },
+                    json={
+                        "sender": {
+                            "email": sender_email,
+                            **({"name": sender_name} if sender_name else {}),
+                        },
+                        "to": [{"email": recipient}],
+                        "subject": subject,
+                        "textContent": text,
+                        "htmlContent": html,
+                    },
+                )
+            response.raise_for_status()
+            return
+        except httpx.HTTPStatusError as error:
+            logger.warning(
+                "brevo_delivery_failed status=%s response=%s",
+                error.response.status_code,
+                error.response.text[:500],
+            )
+            raise EmailDeliveryError("Email delivery failed") from error
+        except httpx.HTTPError as error:
+            logger.warning("brevo_delivery_failed error_type=%s", type(error).__name__)
+            raise EmailDeliveryError("Email delivery failed") from error
+
     if settings.resend_api_key:
         try:
             async with httpx.AsyncClient(timeout=10) as client:
@@ -106,7 +144,9 @@ async def send_code(
             raise EmailDeliveryError("Email delivery failed") from error
 
     if not settings.smtp_host:
-        raise EmailDeliveryError("SMTP_HOST or RESEND_API_KEY is not configured")
+        raise EmailDeliveryError(
+            "SMTP_HOST, RESEND_API_KEY, or BREVO_API_KEY is not configured"
+        )
     message = EmailMessage()
     message["From"] = settings.smtp_from
     message["To"] = recipient

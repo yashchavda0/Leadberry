@@ -71,11 +71,14 @@ export function useResource<T>(path: string | null, keepData = false) {
 
 export const PAGE_SIZE = 25;
 
-export function usePaged<T>(path: string | null, pageSize = PAGE_SIZE) {
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [history, setHistory] = useState<(string | null)[]>([]);
-  const [total, setTotal] = useState<number | null>(null);
+export type SavedPage = { key: string; cursor: string | null; history: (string | null)[]; total: number | null };
+
+export function usePaged<T>(path: string | null, pageSize = PAGE_SIZE, initialPage?: SavedPage | null) {
   const key = `${path ?? ""}\u0000${pageSize}`;
+  const saved = initialPage?.key === key ? initialPage : null;
+  const [cursor, setCursor] = useState<string | null>(saved?.cursor ?? null);
+  const [history, setHistory] = useState<(string | null)[]>(saved?.history ?? []);
+  const [total, setTotal] = useState<number | null>(saved?.total ?? null);
   const [cursorKey, setCursorKey] = useState(key);
   const currentCursor = cursorKey === key ? cursor : null;
   const currentHistory = cursorKey === key ? history : [];
@@ -85,11 +88,12 @@ export function usePaged<T>(path: string | null, pageSize = PAGE_SIZE) {
       : null,
   );
   useEffect(() => {
+    if (cursorKey === key) return;
     setCursor(null);
     setHistory([]);
     setTotal(null);
     setCursorKey(key);
-  }, [key]);
+  }, [key, cursorKey]);
   // The API only counts on the first page, so remember it while paging.
   useEffect(() => {
     if (
@@ -119,5 +123,6 @@ export function usePaged<T>(path: string | null, pageSize = PAGE_SIZE) {
     page: currentHistory.length + 1,
     total: cursorKey === key ? total : null,
     pageSize,
+    savedPage: { key, cursor: currentCursor, history: currentHistory, total: cursorKey === key ? total : null },
   };
 }

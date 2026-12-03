@@ -124,7 +124,7 @@ existing business services rather than duplicating authentication or access logi
 | Platform administration | `app/modules/identity/platform.py`       | Separate operator login, subscriptions, access controls, password resets and audit           |
 | Leads                   | `app/modules/leads/routes.py`            | Lead lists/options, creation, detail/update and archive/restore                              |
 | Follow-ups              | `app/modules/leads/follow_ups.py`        | Scoped queue, task history, completion, rescheduling and cancellation                        |
-| Lead activities         | `app/modules/leads/activities.py`        | Permission-scoped response activity timeline and logging                                    |
+| Lead activities         | `app/modules/leads/activities.py`        | Permission-scoped response activity timeline and logging                                     |
 | Website intake          | `app/modules/leads/intake.py`            | Revocable server credentials and idempotent lead submissions                                 |
 | Assignment rules        | `app/modules/leads/assignment_rules.py`  | Source-to-team routing configuration and preview                                             |
 | Teams                   | `app/modules/leads/teams.py`             | GET/POST/PUT team management                                                                 |
@@ -142,13 +142,13 @@ MFA is not implemented.
 
 ### Authentication
 
-| Method | Path                                 | Purpose                                        |
-| ------ | ------------------------------------ | ---------------------------------------------- |
-| POST   | `/auth/login`, `/auth/accept-invite` | Establish a membership-bound session           |
-| POST   | `/auth/email-verification/request`, `/auth/email-verification/confirm` | Verify a new account's email |
-| POST   | `/auth/password-reset/request`, `/auth/password-reset/confirm` | Request and use a password reset code |
-| GET    | `/auth/me`                           | Effective identity, permissions and lead scope |
-| POST   | `/auth/refresh`, `/auth/logout`      | Rotate token or revoke session                 |
+| Method | Path                                                                   | Purpose                                        |
+| ------ | ---------------------------------------------------------------------- | ---------------------------------------------- |
+| POST   | `/auth/login`, `/auth/accept-invite`                                   | Establish a membership-bound session           |
+| POST   | `/auth/email-verification/request`, `/auth/email-verification/confirm` | Verify a new account's email                   |
+| POST   | `/auth/password-reset/request`, `/auth/password-reset/confirm`         | Request and use a password reset code          |
+| GET    | `/auth/me`                                                             | Effective identity, permissions and lead scope |
+| POST   | `/auth/refresh`, `/auth/logout`                                        | Rotate token or revoke session                 |
 
 ### Organizations
 
@@ -190,16 +190,16 @@ organizations, subscription state, user lists and the platform audit log. Only
 administrators can change subscriptions/access, revoke or restore memberships,
 or generate a one-time temporary password.
 
-| Method | Path | Purpose |
-| ------ | ---- | ------- |
-| POST | `/platform/login`, `/platform/logout` | Establish/revoke a platform session |
-| GET | `/platform/me` | Current platform operator and access level |
-| GET | `/platform/organizations` | Search and cursor-page organizations |
-| GET, PUT | `/platform/organizations/{organization_id}` | Inspect organization or change lifecycle, plan, dates, export window and user limit |
-| GET | `/platform/organizations/{organization_id}/users` | Search and cursor-page tenant memberships |
-| PUT | `/platform/organizations/{organization_id}/users/{membership_id}` | Confirm by exact email, then disable or restore membership |
-| POST | `/platform/organizations/{organization_id}/users/{membership_id}/generate-password` | Confirm by exact email; return a one-time password, force change and revoke sessions globally |
-| GET | `/platform/audit` | Browse platform audit history by organization |
+| Method   | Path                                                                                | Purpose                                                                                       |
+| -------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| POST     | `/platform/login`, `/platform/logout`                                               | Establish/revoke a platform session                                                           |
+| GET      | `/platform/me`                                                                      | Current platform operator and access level                                                    |
+| GET      | `/platform/organizations`                                                           | Search and cursor-page organizations                                                          |
+| GET, PUT | `/platform/organizations/{organization_id}`                                         | Inspect organization or change lifecycle, plan, dates, export window and user limit           |
+| GET      | `/platform/organizations/{organization_id}/users`                                   | Search and cursor-page tenant memberships                                                     |
+| PUT      | `/platform/organizations/{organization_id}/users/{membership_id}`                   | Confirm by exact email, then disable or restore membership                                    |
+| POST     | `/platform/organizations/{organization_id}/users/{membership_id}/generate-password` | Confirm by exact email; return a one-time password, force change and revoke sessions globally |
+| GET      | `/platform/audit`                                                                   | Browse platform audit history by organization                                                 |
 
 Suspended/closed organizations lose sessions immediately. An expired
 subscription is blocked unless `export_access_until` is in the future; during
@@ -259,8 +259,10 @@ Enquiry/custom fields are also redacted because they can contain contact data.
 
 - Configure SMTP before onboarding new users: set `SMTP_HOST`, `SMTP_PORT` (default
   587), `SMTP_FROM`, and, when needed, `SMTP_USERNAME` and `SMTP_PASSWORD` in the
-  backend environment or its ignored `.env` file. The server requires STARTTLS and
-  validates the server certificate. Use a provider-approved sender; do not commit
+  backend environment or its ignored `.env` file. Port 465 uses implicit TLS;
+  other ports use STARTTLS. Both validate the server certificate. For Gmail use
+  `smtp.gmail.com`, your full Gmail address and a Google app password rather than
+  your regular sign-in password. Use a provider-approved sender; do not commit
   SMTP credentials. Restart the backend after configuration.
 - Run migrations before enabling the updated backend. Existing identities with
   passwords are grandfathered as verified; new identities must verify their email

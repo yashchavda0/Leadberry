@@ -34,6 +34,21 @@ class FailingRedis:
         raise RedisError("unavailable")
 
 
+def test_default_idle_timeout_and_lead_page_limit(monkeypatch):
+    monkeypatch.delenv("IDLE_WARNING_SECONDS", raising=False)
+    monkeypatch.delenv("IDLE_TIMEOUT_SECONDS", raising=False)
+    settings = Settings(
+        _env_file=None,
+        app_environment="test",
+        database_url="postgresql+psycopg://test:test@localhost/test",
+    )
+    assert settings.idle_warning_seconds == 1500
+    assert settings.idle_timeout_seconds == 1800
+    parameters = create_app(settings).openapi()["paths"]["/api/v1/leads"]["get"]["parameters"]
+    limit = next(parameter for parameter in parameters if parameter["name"] == "limit")
+    assert limit["schema"]["maximum"] == 500
+
+
 @pytest.mark.asyncio
 async def test_redis_resource_degrades_without_raising():
     resource = RedisResource(FailingRedis())

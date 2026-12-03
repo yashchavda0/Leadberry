@@ -279,8 +279,8 @@ class IdentityService:
         self,
         engine: AsyncEngine,
         session_hours: int,
-        idle_warning_seconds: int = 600,
-        idle_timeout_seconds: int = 900,
+        idle_warning_seconds: int = 1500,
+        idle_timeout_seconds: int = 1800,
     ) -> None:
         self.engine = engine
         self.session_hours = session_hours

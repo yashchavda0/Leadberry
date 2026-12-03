@@ -102,6 +102,10 @@ async def send_code(
                     },
                 )
             response.raise_for_status()
+            logger.info(
+                "brevo_delivery_accepted message_id=%s",
+                response.json().get("messageId"),
+            )
             return
         except httpx.HTTPStatusError as error:
             logger.warning(

@@ -5,7 +5,12 @@ from sqlalchemy import text
 
 from ...core.phone import normalize_phone
 from ...core.unit_of_work import UnitOfWork
-from ..identity.service import AccessError, Principal, effective_access, organization_access_mode
+from ..identity.service import (
+    AccessError,
+    Principal,
+    effective_access,
+    organization_access_mode,
+)
 
 
 def lead_payload(row) -> dict:
@@ -33,7 +38,15 @@ async def access(request: Request, user: Principal, permission: str):
             connection, user.org_id, user.member_id
         )
         current = Principal(
-            user.org_id, user.member_id, user.session_id, identity, owner, codes, scope, access_mode, user.password_change_required
+            user.org_id,
+            user.member_id,
+            user.session_id,
+            identity,
+            owner,
+            codes,
+            scope,
+            access_mode,
+            user.password_change_required,
         )
         if permission not in codes:
             raise AccessError(403, "permission_denied")

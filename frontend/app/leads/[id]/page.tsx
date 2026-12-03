@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { useEffect, useState, type CSSProperties } from "react";
 import DOMPurify from "isomorphic-dompurify";
 import LeadDetailsEditor from "@/components/LeadDetailsEditor";
@@ -43,6 +43,8 @@ function localDateTime(value: string | null) {
 export default function LeadPage() { return <Guard permission="leads.view"><Detail /></Guard>; }
 function Detail() {
   const { id } = useParams<{ id: string }>();
+  const returnTo = useSearchParams().get("returnTo");
+  const backHref = returnTo === "/leads" || returnTo?.startsWith("/leads?") ? returnTo : "/leads";
   const resource = useResource<Lead>(`/leads/${encodeURIComponent(id)}`);
   const { can } = useSession();
   const statusOptions = useResource<{ statuses: StatusOption[]; custom_fields: LeadCustomField[] }>(can("leads.edit") ? "/leads/options" : null);
@@ -155,7 +157,7 @@ function Detail() {
   }
 
   return <div className="lead-detail-page">
-    <Button variant="outline" size="icon" asChild className="lead-back-link"><Link href="/leads" aria-label="Back to leads" title="Back to leads"><Icon name="chevronLeft" /></Link></Button>
+    <Button variant="outline" size="icon" asChild className="lead-back-link"><Link href={backHref} aria-label="Back to leads" title="Back to leads"><Icon name="chevronLeft" /></Link></Button>
     <ErrorNotice error={resource.error} />
     {resource.loading && <Loading />}
     {resource.error && <Button variant="outline" onClick={resource.reload}>Reload lead</Button>}

@@ -67,7 +67,9 @@ def lead_filters(
     )
 
 
-def filter_conditions(current: Principal, filters: LeadFilters) -> tuple[list[str], dict]:
+def filter_conditions(
+    current: Principal, filters: LeadFilters
+) -> tuple[list[str], dict]:
     """Shared by the list and the export so both always return the same leads."""
     if (
         filters.archived
@@ -115,7 +117,12 @@ def filter_conditions(current: Principal, filters: LeadFilters) -> tuple[list[st
             parameters["phone_search"] = phone_search
         conditions.append(search_match + ")")
     for enabled, condition, key, value in (
-        (filters.status_id is not None, "l.status_id=:status", "status", filters.status_id),
+        (
+            filters.status_id is not None,
+            "l.status_id=:status",
+            "status",
+            filters.status_id,
+        ),
         (bool(filters.source), "l.source_provider=:source", "source", filters.source),
         (
             filters.integration_id is not None,
@@ -142,7 +149,12 @@ def filter_conditions(current: Principal, filters: LeadFilters) -> tuple[list[st
             "assignee",
             filters.assignee,
         ),
-        (filters.start is not None, "l.received_at>=CAST(:start AS date)", "start", filters.start),
+        (
+            filters.start is not None,
+            "l.received_at>=CAST(:start AS date)",
+            "start",
+            filters.start,
+        ),
         (
             filters.end is not None,
             "l.received_at<CAST(:end AS date)+interval '1 day'",

@@ -43,8 +43,12 @@ def test_sends_code_over_encrypted_smtp(monkeypatch, port):
     def unexpected_transport(*args, **kwargs):
         pytest.fail("Used the wrong SMTP transport")
 
-    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP if port == 587 else unexpected_transport)
-    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP if port == 465 else unexpected_transport)
+    monkeypatch.setattr(
+        smtplib, "SMTP", FakeSMTP if port == 587 else unexpected_transport
+    )
+    monkeypatch.setattr(
+        smtplib, "SMTP_SSL", FakeSMTP if port == 465 else unexpected_transport
+    )
     settings = SimpleNamespace(
         smtp_host="smtp.example.com",
         smtp_port=port,
@@ -53,7 +57,11 @@ def test_sends_code_over_encrypted_smtp(monkeypatch, port):
         smtp_password=SecretStr("secret"),
     )
     asyncio.run(send_code(settings, "recipient@example.com", "123456", "verify"))
-    expected = ["connect", "starttls", "login", "message"] if port == 587 else ["connect", "login", "message"]
+    expected = (
+        ["connect", "starttls", "login", "message"]
+        if port == 587
+        else ["connect", "login", "message"]
+    )
     assert [call[0] for call in calls] == expected
     assert calls[-1][1]["To"] == "recipient@example.com"
     assert "123456" in calls[-1][1].get_body(preferencelist=("plain",)).get_content()
@@ -124,12 +132,26 @@ def test_email_verification_and_password_reset(monkeypatch):
         assert current["email_verification_required"] is True
         assert client.get("/api/v1/organizations/me").status_code == 403
         verification_key = str(uuid4())
+
         async def fail_delivery(settings, recipient, code, purpose):
             raise EmailDeliveryError("unavailable")
+
         with monkeypatch.context() as patch:
             patch.setattr("app.modules.identity.email_codes.send_code", fail_delivery)
-            assert client.post("/api/v1/auth/email-verification/request", headers={"Idempotency-Key": verification_key}).status_code == 503
-        assert client.post("/api/v1/auth/email-verification/request", headers={"Idempotency-Key": verification_key}).status_code == 204
+            assert (
+                client.post(
+                    "/api/v1/auth/email-verification/request",
+                    headers={"Idempotency-Key": verification_key},
+                ).status_code
+                == 503
+            )
+        assert (
+            client.post(
+                "/api/v1/auth/email-verification/request",
+                headers={"Idempotency-Key": verification_key},
+            ).status_code
+            == 204
+        )
         code = sent[-1][1]
         assert client.post("/api/v1/auth/email-verification/request").status_code == 204
         assert len(sent) == 1
@@ -143,7 +165,13 @@ def test_email_verification_and_password_reset(monkeypatch):
             connection.execute(
                 "UPDATE crm.auth_rate_limits SET window_end=now()-interval '1 second' WHERE window_end<now()+interval '60 seconds'"
             )
-            assert client.post("/api/v1/auth/email-verification/request", headers={"Idempotency-Key": verification_key}).status_code == 204
+            assert (
+                client.post(
+                    "/api/v1/auth/email-verification/request",
+                    headers={"Idempotency-Key": verification_key},
+                ).status_code
+                == 204
+            )
             assert len(sent) == 1
         assert (
             client.post(
@@ -174,13 +202,20 @@ def test_email_verification_and_password_reset(monkeypatch):
             ).status_code
             == 400
         )
-        with psycopg.connect(identity.replace("postgresql+psycopg://", "postgresql://")) as connection:
+        with psycopg.connect(
+            identity.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             connection.execute(
                 "UPDATE crm.auth_rate_limits SET window_end=now()-interval '1 second' WHERE window_end<now()+interval '60 seconds'"
             )
         assert client.post("/api/v1/auth/email-verification/request").status_code == 204
         assert sent[-1][1] == code
-        assert client.post("/api/v1/auth/email-verification/confirm", json={"code": code}).status_code == 400
+        assert (
+            client.post(
+                "/api/v1/auth/email-verification/confirm", json={"code": code}
+            ).status_code
+            == 400
+        )
         with psycopg.connect(
             identity.replace("postgresql+psycopg://", "postgresql://")
         ) as connection:
@@ -203,38 +238,80 @@ def test_email_verification_and_password_reset(monkeypatch):
         reset_key = str(uuid4())
         before_reset = len(sent)
         assert (
-            client.post("/api/v1/auth/password-reset/request", json=reset, headers={"Idempotency-Key": reset_key}).status_code
+            client.post(
+                "/api/v1/auth/password-reset/request",
+                json=reset,
+                headers={"Idempotency-Key": reset_key},
+            ).status_code
             == 202
         )
         assert len(sent) == before_reset + 1
         original_reset_code = sent[-1][1]
-        with psycopg.connect(identity.replace("postgresql+psycopg://", "postgresql://")) as connection:
+        with psycopg.connect(
+            identity.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             original_expiry = connection.execute(
                 "SELECT expires_at FROM crm.email_codes WHERE user_id=%s AND purpose='reset'",
                 (current["user_id"],),
             ).fetchone()[0]
-        assert client.post("/api/v1/auth/password-reset/request", json=reset, headers={"Idempotency-Key": str(uuid4())}).status_code == 202
+        assert (
+            client.post(
+                "/api/v1/auth/password-reset/request",
+                json=reset,
+                headers={"Idempotency-Key": str(uuid4())},
+            ).status_code
+            == 202
+        )
         assert len(sent) == before_reset + 1
-        with psycopg.connect(identity.replace("postgresql+psycopg://", "postgresql://")) as connection:
+        with psycopg.connect(
+            identity.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             connection.execute(
                 "UPDATE crm.auth_rate_limits SET window_end=now()-interval '1 second' WHERE window_end<now()+interval '60 seconds'"
             )
-        assert client.post("/api/v1/auth/password-reset/request", json=reset, headers={"Idempotency-Key": reset_key}).status_code == 202
+        assert (
+            client.post(
+                "/api/v1/auth/password-reset/request",
+                json=reset,
+                headers={"Idempotency-Key": reset_key},
+            ).status_code
+            == 202
+        )
         assert len(sent) == before_reset + 1
-        assert client.post("/api/v1/auth/password-reset/request", json=reset, headers={"Idempotency-Key": str(uuid4())}).status_code == 202
+        assert (
+            client.post(
+                "/api/v1/auth/password-reset/request",
+                json=reset,
+                headers={"Idempotency-Key": str(uuid4())},
+            ).status_code
+            == 202
+        )
         assert len(sent) == before_reset + 2
         assert sent[-1][1] == original_reset_code
-        with psycopg.connect(identity.replace("postgresql+psycopg://", "postgresql://")) as connection:
-            assert connection.execute(
-                "SELECT expires_at FROM crm.email_codes WHERE user_id=%s AND purpose='reset'",
-                (current["user_id"],),
-            ).fetchone()[0] == original_expiry
-        with psycopg.connect(identity.replace("postgresql+psycopg://", "postgresql://")) as connection:
+        with psycopg.connect(
+            identity.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
+            assert (
+                connection.execute(
+                    "SELECT expires_at FROM crm.email_codes WHERE user_id=%s AND purpose='reset'",
+                    (current["user_id"],),
+                ).fetchone()[0]
+                == original_expiry
+            )
+        with psycopg.connect(
+            identity.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             connection.execute(
                 "UPDATE crm.auth_rate_limits SET window_end=now()-interval '1 second' WHERE window_end<now()+interval '60 seconds'"
             )
+
         def concurrent_reset(_):
-            return client.post("/api/v1/auth/password-reset/request", json=reset, headers={"Idempotency-Key": str(uuid4())}).status_code
+            return client.post(
+                "/api/v1/auth/password-reset/request",
+                json=reset,
+                headers={"Idempotency-Key": str(uuid4())},
+            ).status_code
+
         with ThreadPoolExecutor(max_workers=4) as executor:
             assert list(executor.map(concurrent_reset, range(4))) == [202] * 4
         assert len(sent) == before_reset + 3
@@ -320,34 +397,45 @@ def test_session_idle_warning_heartbeat_owner_report_and_expiry():
     admin = os.environ.get("TEST_DATABASE_URL")
     if not runtime or not identity or not admin:
         pytest.skip("Requires the disposable PostgreSQL test runner")
-    app = create_app(Settings(
-        database_url=runtime,
-        auth_database_url=identity,
-        app_environment="test",
-        idle_warning_seconds=600,
-        idle_timeout_seconds=900,
-    ))
-    options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    app = create_app(
+        Settings(
+            database_url=runtime,
+            auth_database_url=identity,
+            app_environment="test",
+            idle_warning_seconds=600,
+            idle_timeout_seconds=900,
+        )
+    )
+    options = (
+        {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    )
     with TestClient(app, backend_options=options) as client:
-        onboard = client.post("/api/v1/organizations/onboard", json={
-            "organization_slug": f"session-{uuid4()}",
-            "organization_name": "Session tracking",
-            "full_name": "Owner",
-            "email": f"{uuid4()}@example.com",
-            "password": "session-password-123",
-        })
+        onboard = client.post(
+            "/api/v1/organizations/onboard",
+            json={
+                "organization_slug": f"session-{uuid4()}",
+                "organization_name": "Session tracking",
+                "full_name": "Owner",
+                "email": f"{uuid4()}@example.com",
+                "password": "session-password-123",
+            },
+        )
         assert onboard.status_code == 201, onboard.text
         client.headers["X-CSRF-Token"] = client.cookies["crm_csrf"]
         current = client.get("/api/v1/auth/me").json()
         assert current["session_warning_at"] < current["session_expires_at"]
-        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+        with psycopg.connect(
+            admin.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             connection.execute(
                 "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '61 seconds' WHERE membership_id=%s",
                 (current["membership_id"],),
             )
         heartbeat = client.post("/api/v1/auth/session/activity")
         assert heartbeat.status_code == 200, heartbeat.text
-        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+        with psycopg.connect(
+            admin.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             activity = connection.execute(
                 "SELECT active_seconds,ended_at,end_reason FROM crm.auth_sessions WHERE membership_id=%s",
                 (current["membership_id"],),
@@ -357,19 +445,25 @@ def test_session_idle_warning_heartbeat_owner_report_and_expiry():
                 (current["user_id"],),
             )
         assert activity[0] >= 60 and activity[1:] == (None, None)
-        invitation = client.post("/api/v1/invitations", json={
-            "email": f"{uuid4()}@example.com", "display_name": "Employee"
-        })
+        invitation = client.post(
+            "/api/v1/invitations",
+            json={"email": f"{uuid4()}@example.com", "display_name": "Employee"},
+        )
         assert invitation.status_code == 201, invitation.text
         with TestClient(app, backend_options=options) as employee:
-            accepted = employee.post("/api/v1/auth/accept-invite", json={
-                "invitation_token": invitation.json()["invitation_token"],
-                "password": "employee-password-123",
-            })
+            accepted = employee.post(
+                "/api/v1/auth/accept-invite",
+                json={
+                    "invitation_token": invitation.json()["invitation_token"],
+                    "password": "employee-password-123",
+                },
+            )
             assert accepted.status_code == 200, accepted.text
             employee.headers["X-CSRF-Token"] = employee.cookies["crm_csrf"]
             employee_id = employee.get("/api/v1/auth/me").json()["membership_id"]
-            with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+            with psycopg.connect(
+                admin.replace("postgresql+psycopg://", "postgresql://")
+            ) as connection:
                 connection.execute(
                     "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '31 seconds' WHERE membership_id=%s",
                     (employee_id,),
@@ -392,10 +486,15 @@ def test_session_idle_warning_heartbeat_owner_report_and_expiry():
             assert filtered[0]["membership_id"] == employee_id
             assert filtered[0]["session_count"] == summary[0]["session_count"]
             assert filtered[0]["active_sessions"] == summary[0]["active_sessions"]
-            assert client.get(
-                "/api/v1/memberships/session-activity", params={"status": "offline"}
-            ).json()["data"] == []
-        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+            assert (
+                client.get(
+                    "/api/v1/memberships/session-activity", params={"status": "offline"}
+                ).json()["data"]
+                == []
+            )
+        with psycopg.connect(
+            admin.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             connection.execute(
                 "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '16 minutes' WHERE membership_id=%s",
                 (current["membership_id"],),
@@ -404,7 +503,9 @@ def test_session_idle_warning_heartbeat_owner_report_and_expiry():
         assert expired.status_code == 401
         assert expired.json()["code"] == "idle_session_expired"
         assert client.post("/api/v1/auth/refresh").status_code == 401
-        with psycopg.connect(admin.replace("postgresql+psycopg://", "postgresql://")) as connection:
+        with psycopg.connect(
+            admin.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
             ended = connection.execute(
                 "SELECT ended_at IS NOT NULL,end_reason FROM crm.auth_sessions WHERE membership_id=%s",
                 (current["membership_id"],),

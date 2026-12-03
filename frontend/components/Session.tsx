@@ -8,6 +8,7 @@ import ServiceUnavailable from "./ServiceUnavailable";
 import PageLoader from "./PageLoader";
 import Sidebar from "./Sidebar";
 import Topbar from "./Topbar";
+import SessionIdleMonitor from "./SessionIdleMonitor";
 
 type Session = {
   identity: Identity | null; organization: Organization | null; pending: boolean; error: string;
@@ -97,7 +98,7 @@ export default function SessionProvider({ children }: { children: React.ReactNod
     {isPlatform || isPublic ? children : pending ? <PageLoader label="Loading your workspace..." /> :
       error ? (outage ? <ServiceUnavailable message={error} offline={outage.offline} retrying={retrying} onRetry={() => void retry()} /> : <div className="auth-container"><div className="card"><h1>Organization access unavailable</h1><p role="alert">{error}</p><button className="btn" onClick={() => void reload()}>Retry</button> <Link href="/login">Sign in</Link></div></div>) :
         identity?.email_verification_required ? (pathname === "/verify-email" ? children : <PageLoader label="Redirecting to verification..." />) :
-        identity ? <div className="layout"><Sidebar /><div className="workspace"><Topbar />{identity.access_mode === "export_only" && <div className="subscription-readonly" role="status">Subscription ended. Your organization is in read-only mode; data export remains available.</div>}<main className="main">{children}</main></div></div> :
+        identity ? <><SessionIdleMonitor identity={identity} logout={logout} /><div className="layout"><Sidebar /><div className="workspace"><Topbar />{identity.access_mode === "export_only" && <div className="subscription-readonly" role="status">Subscription ended. Your organization is in read-only mode; data export remains available.</div>}<main className="main">{children}</main></div></div></> :
           <PageLoader label="Redirecting to sign in..." />}
   </Context.Provider>;
 }

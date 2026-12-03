@@ -21,11 +21,19 @@ def upgrade() -> None:
     """)
     op.execute("ALTER TABLE crm.session_activity_days ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE crm.session_activity_days FORCE ROW LEVEL SECURITY")
-    op.execute("CREATE POLICY tenant_boundary ON crm.session_activity_days USING (org_id=crm.current_org_id()) WITH CHECK (org_id=crm.current_org_id())")
-    op.execute("CREATE TRIGGER immutable_org BEFORE UPDATE ON crm.session_activity_days FOR EACH ROW EXECUTE FUNCTION crm.prevent_tenant_reparenting()")
-    op.execute("CREATE INDEX session_activity_day ON crm.session_activity_days(org_id,activity_day,session_id)")
+    op.execute(
+        "CREATE POLICY tenant_boundary ON crm.session_activity_days USING (org_id=crm.current_org_id()) WITH CHECK (org_id=crm.current_org_id())"
+    )
+    op.execute(
+        "CREATE TRIGGER immutable_org BEFORE UPDATE ON crm.session_activity_days FOR EACH ROW EXECUTE FUNCTION crm.prevent_tenant_reparenting()"
+    )
+    op.execute(
+        "CREATE INDEX session_activity_day ON crm.session_activity_days(org_id,activity_day,session_id)"
+    )
     op.execute("GRANT SELECT,INSERT,UPDATE ON crm.session_activity_days TO crm_auth")
 
 
 def downgrade() -> None:
-    raise RuntimeError("Daily session activity downgrade would destroy audit data; use a reviewed forward migration")
+    raise RuntimeError(
+        "Daily session activity downgrade would destroy audit data; use a reviewed forward migration"
+    )

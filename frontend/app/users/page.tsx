@@ -60,7 +60,7 @@ function Users() {
     setBusy(true);
     try {
       await crm(`/memberships/${deleting.id}`, { method: "DELETE" });
-      notify.error(`${deleting.display_name} no longer has access. Their leads and history are kept.`, { title: "User deleted" });
+      notify.success(`${deleting.display_name} no longer has access. Their leads and history are kept.`, { title: "User deleted" });
       setDeleting(null); setEditing(null); list.reload();
     } catch (error) { notify.error(errorMessage(error), { title: "User could not be deleted" }); }
     finally { setBusy(false); }

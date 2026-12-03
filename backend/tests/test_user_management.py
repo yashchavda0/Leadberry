@@ -683,13 +683,21 @@ def test_lead_can_be_assigned_to_user_and_team_with_version_check(owner):
     assert team_only.status_code == 201, team_only.text
 
     mine = owner.get("/api/v1/leads", params={"assigned_to": "me"}).json()["data"]
-    my_teams = owner.get("/api/v1/leads", params={"assigned_to": "my_teams"}).json()["data"]
+    my_teams = owner.get("/api/v1/leads", params={"assigned_to": "my_teams"}).json()[
+        "data"
+    ]
     mine_or_teams = owner.get(
         "/api/v1/leads", params={"assigned_to": "me_or_my_teams"}
     ).json()["data"]
     assert {item["id"] for item in mine} == {lead.json()["id"]}
-    assert {item["id"] for item in my_teams} == {lead.json()["id"], team_only.json()["id"]}
-    assert {item["id"] for item in mine_or_teams} == {lead.json()["id"], team_only.json()["id"]}
+    assert {item["id"] for item in my_teams} == {
+        lead.json()["id"],
+        team_only.json()["id"],
+    }
+    assert {item["id"] for item in mine_or_teams} == {
+        lead.json()["id"],
+        team_only.json()["id"],
+    }
 
     stale = owner.put(
         f"/api/v1/leads/{lead.json()['id']}/assignment",

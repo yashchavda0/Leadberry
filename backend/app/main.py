@@ -21,6 +21,7 @@ from .modules.leads.dashboard import router as dashboard_router
 from .modules.leads.assignment_rules import router as assignment_rules_router
 from .modules.leads.activities import router as lead_activities_router
 from .modules.leads.configuration import router as lead_configuration_router
+from .modules.leads.forms import router as lead_forms_router
 from .modules.leads.export import router as lead_export_router
 from .modules.leads.follow_ups import router as follow_ups_router
 from .modules.leads.intake import router as intake_router
@@ -106,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(intake_router)
     app.include_router(leads_router)
     app.include_router(lead_configuration_router)
+    app.include_router(lead_forms_router)
     app.include_router(teams_router)
     app.include_router(dashboard_router)
     app.include_router(marketplace_router)

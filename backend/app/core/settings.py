@@ -32,11 +32,9 @@ class Settings(BaseSettings):
     smtp_username: str | None = None
     smtp_password: SecretStr | None = None
     smtp_from: str | None = None
-    resend_api_key: SecretStr | None = None
-    brevo_api_key: SecretStr | None = None
     session_hours: int = Field(12, ge=1, le=24)
-    idle_warning_seconds: int = Field(600, ge=60, le=3600)
-    idle_timeout_seconds: int = Field(900, ge=120, le=7200)
+    idle_warning_seconds: int = Field(1500, ge=1)
+    idle_timeout_seconds: int = Field(1800, ge=1)
     redis_max_connections: int = Field(12, ge=1, le=100)
     http_timeout_seconds: float = Field(20, ge=1, le=120)
     http_max_connections: int = Field(20, ge=1, le=200)
@@ -140,8 +138,6 @@ class Settings(BaseSettings):
             )
         if self.db_lock_timeout_ms >= self.db_statement_timeout_ms:
             raise ValueError("DB_LOCK_TIMEOUT_MS must be below DB_STATEMENT_TIMEOUT_MS")
-        if self.idle_warning_seconds >= self.idle_timeout_seconds:
-            raise ValueError("IDLE_WARNING_SECONDS must be below IDLE_TIMEOUT_SECONDS")
         if self.app_environment == "production":
             for value in (self.database_url, self.auth_database_url):
                 if (

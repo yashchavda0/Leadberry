@@ -231,7 +231,7 @@ async def list_leads(
     request: Request,
     user: User,
     filters: Annotated[LeadFilters, Depends(lead_filters)],
-    limit: int = Query(25, ge=1, le=100),
+    limit: int = Query(25, ge=1, le=500),
     after: str | None = Query(None, max_length=200),
 ):
     cursor = decode_cursor(after) if after else None
@@ -689,9 +689,7 @@ async def update_assignment(
         ):
             raise AccessError(422, "invalid_assignee")
         if body.team_id is not None and not await connection.scalar(
-            text(
-                "SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:id AND is_active"
-            ),
+            text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:id AND is_active"),
             {"org": current.org_id, "id": body.team_id},
         ):
             raise AccessError(422, "invalid_team")

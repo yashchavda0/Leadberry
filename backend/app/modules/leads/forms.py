@@ -6,7 +6,7 @@ from sqlalchemy import text
 
 from ..identity.dependencies import User
 from ..identity.service import AccessError, audit
-from .form_schema import FormModel, LeadFormSchema, default_form
+from .form_schema import FormField, FormModel, LeadFormSchema, answered, default_form, field_value, field_visible, validate_answer
 from .queries import access
 
 router = APIRouter(prefix="/api/v1", tags=["Lead forms"])
@@ -87,12 +87,9 @@ async def sync_definitions(connection, org_id, definition: LeadFormSchema):
     required = set((await connection.execute(text(
         "SELECT DISTINCT field_key FROM crm.lead_status_required_fields WHERE org_id=:org"
     ), {"org": org_id})).scalars())
-    by_id = {f"{field.source}:{field.key}": field for field in definition.fields}
     for field in definition.fields:
-        if field.key in required:
-            condition = field.visible_when
-            while condition:
-                raise AccessError(422, "lead_form_status_field_hidden")
+        if field.key in required and field.visible_when:
+            raise AccessError(422, "lead_form_status_field_hidden")
     for position, field in enumerate(custom):
         old = existing.get(field.key)
         if old and (old["field_type"] != field.field_type or not set(old["options"]) <= set(field.options)):
@@ -146,3 +143,34 @@ async def discard_draft(body: FormVersionInput, request: Request, user: User):
         ), {"org": current.org_id, "definition": json.dumps(published["definition"])})
         await audit(connection, current.org_id, current.member_id, "lead_form.draft_discarded", None)
         return {"version": body.version + 1}
+
+
+async def validate_form_answers(connection, org_id, request: Request, values: dict, previous: dict | None = None):
+    published = await current_form(connection, org_id, lock=True)
+    revision = request.headers.get("X-Lead-Form-Revision")
+    if revision is not None and revision != str(published["revision"]):
+        raise AccessError(409, "lead_form_revision_conflict")
+    if not published["revision"]:
+        return
+    definition = LeadFormSchema.model_validate(published["definition"])
+    by_key = {f"{field.source}:{field.key}": field for field in definition.fields}
+    changed_sections = {
+        section.id for section in definition.sections
+        if previous is None or any(field_value(key, values) != field_value(key, previous) for key in section.fields)
+    }
+    for section in definition.sections:
+        for key in section.fields:
+            field = by_key[key]
+            value = field_value(key, values)
+            if field.source == "custom" and (previous is None or value != field_value(key, previous)):
+                try:
+                    validate_answer(field, value)
+                except ValueError:
+                    raise AccessError(422, "invalid_custom_field_value") from None
+            if section.id in changed_sections and field.required and field_visible(field, by_key, values) and not answered(value):
+                raise AccessError(422, "lead_form_required_fields_missing")
+
+
+async def require_unmanaged_form(connection, org_id):
+    if await connection.scalar(text("SELECT 1 FROM crm.lead_form_drafts WHERE org_id=:org"), {"org": org_id}):
+        raise AccessError(409, "lead_form_use_builder")

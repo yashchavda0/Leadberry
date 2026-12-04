@@ -76,8 +76,10 @@ async def send_code(
         "This code expires 10 minutes after it was first requested. Never share it with anyone.\n\n"
         "Regards,\nThe LeadBerry Team"
     )
+    brevo_api_key = getattr(settings, "brevo_api_key", None)
+    resend_api_key = getattr(settings, "resend_api_key", None)
 
-    if settings.brevo_api_key:
+    if brevo_api_key:
         sender_name, sender_email = parseaddr(settings.smtp_from)
         if not sender_email:
             raise EmailDeliveryError("SMTP_FROM must contain a valid email address")
@@ -86,7 +88,7 @@ async def send_code(
                 response = await client.post(
                     "https://api.brevo.com/v3/smtp/email",
                     headers={
-                        "api-key": settings.brevo_api_key.get_secret_value(),
+                        "api-key": brevo_api_key.get_secret_value(),
                         "accept": "application/json",
                         "content-type": "application/json",
                     },
@@ -118,13 +120,13 @@ async def send_code(
             logger.warning("brevo_delivery_failed error_type=%s", type(error).__name__)
             raise EmailDeliveryError("Email delivery failed") from error
 
-    if settings.resend_api_key:
+    if resend_api_key:
         try:
             async with httpx.AsyncClient(timeout=10) as client:
                 response = await client.post(
                     "https://api.resend.com/emails",
                     headers={
-                        "Authorization": f"Bearer {settings.resend_api_key.get_secret_value()}"
+                        "Authorization": f"Bearer {resend_api_key.get_secret_value()}"
                     },
                     json={
                         "from": settings.smtp_from,

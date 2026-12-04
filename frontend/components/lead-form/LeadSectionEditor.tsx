@@ -1,0 +1,56 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { crm, errorMessage, type Lead } from "@/lib/crm";
+import { type Answers, type PublishedForm, answerPayload, equalAnswer, leadAnswers, validateForm } from "@/lib/lead-form";
+import { useNotify } from "@/components/Notifications";
+import { Button } from "@/components/ui/button";
+import SectionFields from "./SectionFields";
+
+export default function LeadSectionEditor({ lead, published, sectionId, readOnly, onSaved }: { lead: Lead; published: PublishedForm; sectionId: string; readOnly: boolean; onSaved: () => void }) {
+  const [state, setState] = useState(() => ({ baseline: leadAnswers(lead), draft: leadAnswers(lead), version: lead.row_version }));
+  const [busy, setBusy] = useState(false);
+  const root = useRef<HTMLFormElement>(null);
+  const notify = useNotify();
+  const section = published.definition.sections.find(item => item.id === sectionId) || published.definition.sections[0];
+  const dirty = Object.keys(state.draft).some(key => !equalAnswer(state.draft[key], state.baseline[key]));
+  const sectionDirty = section.fields.some(key => !equalAnswer(state.draft[key], state.baseline[key]));
+  useEffect(() => {
+    setState(current => {
+      if (current.version === lead.row_version) return current;
+      const incoming = leadAnswers(lead);
+      const draft = { ...incoming };
+      for (const [key, value] of Object.entries(current.draft)) if (!equalAnswer(value, current.baseline[key])) draft[key] = value;
+      return { baseline: incoming, draft, version: lead.row_version };
+    });
+  }, [lead]);
+  useEffect(() => {
+    const handler = (event: BeforeUnloadEvent) => { if (dirty) event.preventDefault(); };
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    const problem = validateForm(published.definition, state.draft, !lead.pii_redacted, section.id);
+    if (problem) { notify.error(problem.message); return; }
+    const next: Answers = { ...state.baseline };
+    for (const key of section.fields) next[key] = state.draft[key] ?? null;
+    setBusy(true);
+    try {
+      const result = await crm<{ row_version: number }>(`/leads/${encodeURIComponent(lead.id)}`, {
+        method: "PUT", headers: { "X-Lead-Form-Revision": String(published.revision) },
+        body: JSON.stringify({ ...answerPayload(next, !lead.pii_redacted, lead),
+          source_provider: lead.source_provider, status_id: lead.status_id, assigned_membership_id: lead.assigned_membership_id,
+          team_id: lead.team_id, next_follow_up_at: lead.next_follow_up_at, row_version: state.version }),
+      });
+      setState(current => ({ ...current, baseline: next, version: result.row_version }));
+      notify.success(`${section.label} saved.`); onSaved();
+    } catch (failure) { notify.error(errorMessage(failure), { title: "Section could not be saved" }); }
+    finally { setBusy(false); }
+  }
+  return <form ref={root} onSubmit={save} className="lead-schema-editor">
+    <header className="schema-section-header"><h2>{section.label}</h2>{!readOnly && <div className="actions"><span className="small muted" role="status">{sectionDirty ? "Unsaved changes" : ""}</span><Button type="submit" size="sm" disabled={busy || !sectionDirty}>{busy ? "Saving..." : "Save section"}</Button></div>}</header>
+    <SectionFields schema={published.definition} sectionId={section.id} values={state.draft} onChange={draft => setState(current => ({ ...current, draft }))} pii={!lead.pii_redacted} disabled={busy} readOnly={readOnly} />
+  </form>;
+}

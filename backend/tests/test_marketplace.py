@@ -703,6 +703,38 @@ def test_lead_status_custom_fields_round_robin_and_table_preferences(marketplace
     assert protected.json()["code"] == "system_status_protected"
 
 
+def test_lead_form_builder_publish_and_typed_answers(marketplace_owner):
+    client = marketplace_owner
+    draft = client.get("/api/v1/lead-form/draft").json()
+    assert draft["version"] == 0
+    definition = draft["definition"]
+    definition["fields"].append({
+        "source": "custom", "key": "interests", "label": "Interests",
+        "field_type": "checkboxes", "options": ["Retail", "Wholesale"], "required": True,
+    })
+    definition["sections"].append({"id": "qualification", "label": "Qualification", "fields": ["custom:interests"]})
+    saved = client.put("/api/v1/lead-form/draft", json={"version": 0, "definition": definition})
+    assert saved.status_code == 200, saved.text
+    assert client.get("/api/v1/lead-form").json()["revision"] == 0
+    conflict = client.put("/api/v1/lead-form/draft", json={"version": 0, "definition": definition})
+    assert conflict.status_code == 409
+    published = client.post("/api/v1/lead-form/publish", json={"version": saved.json()["version"]})
+    assert published.status_code == 200, published.text
+    assert client.get("/api/v1/lead-form").json()["definition"]["sections"][1]["label"] == "Qualification"
+    missing = client.post("/api/v1/leads", json={"name": "Missing interests"})
+    assert missing.status_code == 422, missing.text
+    assert missing.json()["code"] == "lead_form_required_fields_missing"
+    stale = client.post("/api/v1/leads", headers={"X-Lead-Form-Revision": "0"}, json={"name": "Stale", "custom_fields": {"interests": ["Retail"]}})
+    assert stale.status_code == 409, stale.text
+    created = client.post("/api/v1/leads", headers={"X-Lead-Form-Revision": "1"}, json={"name": "Configured lead", "custom_fields": {"interests": ["Retail", "Wholesale"]}})
+    assert created.status_code == 201, created.text
+    assert created.json()["custom_fields"]["interests"] == ["Retail", "Wholesale"]
+    invalid = client.post("/api/v1/leads", json={"name": "Invalid interests", "custom_fields": {"interests": ["Unknown"]}})
+    assert invalid.status_code == 422
+    legacy = client.post("/api/v1/lead-custom-fields", json={"field_key": "legacy", "label": "Legacy", "field_type": "text", "position": 1})
+    assert legacy.status_code == 409, legacy.text
+
+
 def test_database_api_role_cannot_read_encrypted_credentials(marketplace_owner):
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError

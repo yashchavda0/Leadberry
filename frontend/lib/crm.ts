@@ -239,7 +239,7 @@ export type Status = {
 export type LeadCustomField = {
   field_key: string;
   label: string;
-  field_type: "text" | "number" | "boolean" | "select";
+  field_type: import("./lead-form").FieldType;
   options: string[];
   position: number;
   is_active: boolean;
@@ -284,7 +284,7 @@ export type Lead = {
   team_id: string | null;
   team_name?: string | null;
   tags: string[];
-  custom_fields: Record<string, string | number | boolean | null>;
+  custom_fields: Record<string, string | number | boolean | string[] | null>;
   next_follow_up_at: string | null;
   archived_at: string | null;
   row_version: number;
@@ -431,6 +431,12 @@ const messages: Record<string, string> = {
     "This API key has reached its request limit. Try again shortly.",
   invalid_custom_field_value:
     "One or more custom-field values do not match their configured type or options.",
+  lead_form_required_fields_missing:
+    "Complete all required fields in this section before saving.",
+  lead_form_revision_conflict:
+    "The published lead form changed. Reload it before saving.",
+  lead_form_version_conflict:
+    "This draft changed in another tab. Reload it before continuing.",
   unknown_custom_field: "A custom field is not defined for this organization.",
   system_status_protected:
     "System status names, types, and active state cannot be changed.",

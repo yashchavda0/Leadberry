@@ -1121,6 +1121,7 @@ test("landing selection respects permission revocation and role-only management 
     landing_page: "/leads",
     access_mode: "full",
     password_change_required: false,
+    email_verification_required: false,
   };
   expect(homeFor(identity)).toBe("/leads");
   expect(homeFor({ ...identity, permissions: ["dashboard.view"] })).toBe("/");

@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useEffect, useState, type CSSProperties } from "react";
 import DOMPurify from "isomorphic-dompurify";
-import LeadDetailsEditor from "@/components/LeadDetailsEditor";
+import LeadSectionEditor from "@/components/lead-form/LeadSectionEditor";
+import type { PublishedForm } from "@/lib/lead-form";
 import FollowUpHistory from "@/components/follow-ups/FollowUpHistory";
 import LeadActivities from "@/components/LeadActivities";
 import LeadAssignmentPicker from "@/components/LeadAssignmentPicker";
@@ -46,6 +47,7 @@ function Detail() {
   const returnTo = useSearchParams().get("returnTo");
   const backHref = returnTo === "/leads" || returnTo?.startsWith("/leads?") ? returnTo : "/leads";
   const resource = useResource<Lead>(`/leads/${encodeURIComponent(id)}`);
+  const publishedForm = useResource<PublishedForm>("/lead-form");
   const { can } = useSession();
   const statusOptions = useResource<{ statuses: StatusOption[]; custom_fields: LeadCustomField[] }>(can("leads.edit") ? "/leads/options" : null);
   const statusHistory = useResource<{ data: StatusHistoryEntry[] }>(`/leads/${encodeURIComponent(id)}/status-history`);
@@ -260,43 +262,20 @@ function Detail() {
             <TabsTrigger value="activity">Timeline</TabsTrigger>
             <TabsTrigger value="follow-up">Follow up &amp; Notes</TabsTrigger>
             <TabsTrigger value="enquiry">Enquiry</TabsTrigger>
-            <TabsTrigger value="custom">Custom Fields</TabsTrigger>
           </TabsList>
           <TabsContent value="details" className="lead-detail-content">
-            {can("leads.edit") && !lead.archived_at ? (statusOptions.loading ? <Loading /> : statusOptions.error ? <ErrorNotice error={statusOptions.error} /> : <LeadDetailsEditor key={`${lead.id}:${lead.row_version}`} lead={lead} customFields={statusOptions.data?.custom_fields ?? []} onSaved={resource.reload} />) :
-            <Tabs value={detailSection} onValueChange={setDetailSection} className="lead-detail-subtabs-root">
+            <ErrorNotice error={publishedForm.error} onRetry={publishedForm.reload} what="lead form" />
+            {publishedForm.loading ? <Loading /> : publishedForm.data && <Tabs value={detailSection} onValueChange={setDetailSection} className="lead-detail-subtabs-root">
               <TabsList aria-label="Lead detail sections" className="lead-detail-subtabs">
                 <TabsTrigger value="lead">Lead Details</TabsTrigger>
-                <TabsTrigger value="additional">Additional Details</TabsTrigger>
+                {publishedForm.data.definition.sections.filter(section => section.id !== "lead").map(section => <TabsTrigger key={section.id} value={section.id}>{section.label}</TabsTrigger>)}
               </TabsList>
-              <TabsContent value="lead" className="lead-detail-subcontent"><div className="lead-attribute-columns">
-              <LeadAttributeTable title="Contact details" items={[
-                ["Company", lead.company],
-                ["Email", lead.pii_redacted ? "Restricted" : lead.email || "-"],
-                ["Phone", lead.pii_redacted ? "Restricted" : lead.phone || "-"],
-                ["City", lead.city || "-"],
-                ["State", lead.state || "-"],
-                ["Address", lead.pii_redacted ? "Restricted" : lead.address || "-"],
-              ]} />
-              <LeadAttributeTable title="Lead details" items={[
-                ["Status", lead.status],
-                ["Lead owner", lead.assignee || "Unassigned"],
-                ["Team", lead.team_name || "-"],
-                ["Next follow-up", formatDate(lead.next_follow_up_at)],
-                ["Received", formatDate(lead.received_at)],
-                ["Last updated", formatDate(lead.updated_at)],
-              ]} />
-              </div></TabsContent>
-              <TabsContent value="additional" className="lead-detail-subcontent"><div className="lead-attribute-columns">
-              <LeadAttributeTable title="Additional details" items={[
-                ["Product", lead.product || "-"],
-                ["Lead source", lead.source_provider],
-                ["Source account", lead.source_account_name || "-"],
-                ["Source record", lead.source_record_id || "-"],
-                ["Tags", lead.tags.join(", ") || "-"],
-              ]} />
-              <LeadAttributeTable title="Custom fields" items={lead.pii_redacted ? [] : Object.entries(lead.custom_fields).map(([key, value]) => [key, String(value ?? "-")])} emptyMessage={lead.pii_redacted ? "Restricted by contact permission." : "No custom fields."} />
-              </div></TabsContent>
+              <TabsContent value="lead" className="lead-detail-subcontent">
+                {can("leads.edit") && !lead.archived_at
+                  ? <LeadDetailsEditor lead={lead} customFields={statusOptions.data?.custom_fields ?? []} onSaved={resource.reload} />
+                  : <div className="lead-attribute-columns"><LeadAttributeTable title="Contact details" items={[["Name", lead.name], ["Company", lead.company || "-"], ["Email", lead.pii_redacted ? "Restricted" : lead.email || "-"], ["Phone", lead.pii_redacted ? "Restricted" : lead.phone || "-"], ["City", lead.city || "-"], ["State", lead.state || "-"], ["Address", lead.pii_redacted ? "Restricted" : lead.address || "-"]]} /><LeadAttributeTable title="Lead details" items={[["Product", lead.product || "-"], ["Enquiry", lead.pii_redacted ? "Restricted" : lead.enquiry || "-"], ["Status", lead.status], ["Lead owner", lead.assignee || "Unassigned"], ["Team", lead.team_name || "-"], ["Next follow-up", formatDate(lead.next_follow_up_at)], ["Source", lead.source_account_name || lead.source_provider], ["Received", formatDate(lead.received_at)], ["Last updated", formatDate(lead.updated_at)], ["Tags", lead.tags.join(", ") || "-"]]} /></div>}
+              </TabsContent>
+              {publishedForm.data.definition.sections.filter(section => section.id !== "lead").map(section => { const form = publishedForm.data; return form ? <TabsContent key={section.id} value={section.id} className="lead-detail-subcontent"><LeadSectionEditor lead={lead} published={form} sectionId={section.id} readOnly={!can("leads.edit") || Boolean(lead.archived_at)} onSaved={resource.reload} /></TabsContent> : null; })}
             </Tabs>}
           </TabsContent>
           <TabsContent value="activity" className="lead-detail-content"><div className="lead-event-list">
@@ -314,21 +293,89 @@ function Detail() {
             <div className="lead-enquiry-heading"><span className="eyebrow">PRODUCT ENQUIRED</span><h2>{lead.product || "Product not specified"}</h2></div>
             <div className="lead-enquiry-message"><span className="field-label">Enquiry details</span>{lead.pii_redacted ? <p className="message">Restricted by contact permission.</p> : sanitizedEnquiry ? <div className="message lead-enquiry-html" dangerouslySetInnerHTML={{ __html: sanitizedEnquiry }} /> : <p className="message">No enquiry recorded.</p>}</div>
           </div></TabsContent>
-          <TabsContent value="custom" className="lead-detail-content"><div className="lead-custom-panel"><LeadAttributeTable title="Custom fields" items={lead.pii_redacted ? [] : Object.entries(lead.custom_fields).map(([key, value]) => [key, String(value ?? "-")])} emptyMessage={lead.pii_redacted ? "Restricted by contact permission." : "No custom fields."} /></div></TabsContent>
         </Tabs>
       </>
     </>}
   </div>;
 }
 
-function LeadAttributeTable({ title, items, emptyMessage = "No details available." }: { title: string; items: [string, string][]; emptyMessage?: string }) {
+type DetailFieldName = "name" | "company" | "phone" | "email" | "city" | "state" | "address" | "product" | "enquiry" | "tags";
+
+function customFieldText(value: string | number | boolean | string[] | null | undefined) {
+  return Array.isArray(value) ? value.join(", ") : String(value ?? "");
+}
+
+function LeadDetailsEditor({ lead, customFields, onSaved }: { lead: Lead; customFields: LeadCustomField[]; onSaved: () => void }) {
+  const [draft, setDraft] = useState<Record<DetailFieldName, string>>({
+    name: lead.name, company: lead.company || "", phone: lead.phone || "", email: lead.email || "",
+    city: lead.city || "", state: lead.state || "", address: lead.address || "", product: lead.product || "",
+    enquiry: lead.enquiry || "", tags: lead.tags.join(", "),
+  });
+  const [custom, setCustom] = useState<Record<string, string>>(() => Object.fromEntries(customFields.map(field => [field.field_key, customFieldText(lead.custom_fields[field.field_key])])));
+  const [busy, setBusy] = useState(false);
+  const notify = useNotify();
+  const pii = !lead.pii_redacted;
+
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      const tags = [...new Set(draft.tags.split(",").map(tag => tag.trim()).filter(Boolean))];
+      if (!draft.name.trim()) throw new Error("Enter a lead name.");
+      if (tags.length > 20 || tags.some(tag => tag.length > 50)) throw new Error("Use up to 20 tags, each no longer than 50 characters.");
+      const customValues: Lead["custom_fields"] = pii ? { ...lead.custom_fields } : {};
+      if (pii) for (const field of customFields) {
+        const value = custom[field.field_key]?.trim();
+        if (!value) delete customValues[field.field_key];
+        else if (field.field_type === "boolean") customValues[field.field_key] = value === "true";
+        else if (field.field_type === "number") {
+          const number = Number(value);
+          if (!Number.isFinite(number)) throw new Error(`${field.label} must be a valid number.`);
+          customValues[field.field_key] = number;
+        } else if (field.field_type === "multiselect" || field.field_type === "checkboxes") {
+          customValues[field.field_key] = value.split(",").map(option => option.trim()).filter(Boolean);
+        } else customValues[field.field_key] = value;
+      }
+      await crm(`/leads/${encodeURIComponent(lead.id)}`, { method: "PUT", body: JSON.stringify({
+        name: draft.name.trim(), company: draft.company.trim(), city: draft.city.trim(), state: draft.state.trim(), product: draft.product.trim(),
+        phone: pii ? draft.phone.trim() : "", email: pii ? draft.email.trim() || null : null,
+        address: pii ? draft.address.trim() : "", enquiry: pii ? draft.enquiry.trim() : "",
+        source_provider: lead.source_provider, status_id: lead.status_id, assigned_membership_id: lead.assigned_membership_id,
+        team_id: lead.team_id, tags, custom_fields: customValues, next_follow_up_at: lead.next_follow_up_at, row_version: lead.row_version,
+      }) });
+      notify.success("Lead details saved."); onSaved();
+    } catch (error) { notify.error(errorMessage(error), { title: "Lead could not be saved" }); }
+    finally { setBusy(false); }
+  }
+
+  const standardFields: { name: DetailFieldName; label: string; sensitive?: boolean; multiline?: boolean }[] = [
+    { name: "name", label: "Name" }, { name: "company", label: "Company" }, { name: "phone", label: "Phone", sensitive: true },
+    { name: "email", label: "Email", sensitive: true }, { name: "city", label: "City" }, { name: "state", label: "State" },
+    { name: "address", label: "Address", sensitive: true, multiline: true }, { name: "product", label: "Product / service" },
+    { name: "enquiry", label: "Enquiry", sensitive: true, multiline: true }, { name: "tags", label: "Tags" },
+  ];
+  const visible = standardFields.filter(field => pii || !field.sensitive);
+  const contactNames: DetailFieldName[] = ["name", "company", "phone", "email", "city", "state", "address"];
+  const standardRow = (field: typeof standardFields[number]) => <tr key={field.name}><th scope="row">{field.label}</th><td className="lead-attribute-editable">
+    {field.multiline ? <textarea className="lead-attribute-input" rows={3} aria-label={field.label} value={draft[field.name]} disabled={busy} onChange={event => setDraft(current => ({ ...current, [field.name]: event.target.value }))} /> :
+      <input className="lead-attribute-input" aria-label={field.label} type={field.name === "email" ? "email" : field.name === "phone" ? "tel" : "text"} value={draft[field.name]} disabled={busy} required={field.name === "name"} onChange={event => setDraft(current => ({ ...current, [field.name]: event.target.value }))} />}
+  </td></tr>;
+
+  return <form className="lead-details-editor" onSubmit={save}><div className="lead-details-editor-toolbar"><h2>Lead details</h2><Button type="submit" size="sm" disabled={busy}>{busy ? "Saving..." : "Save section"}</Button></div><div className="lead-attribute-columns">
+    <LeadAttributeTable title="Contact details" items={[]}><>{visible.filter(field => contactNames.includes(field.name)).map(standardRow)}</></LeadAttributeTable>
+    <LeadAttributeTable title="Lead details" items={[]}><>{visible.filter(field => !contactNames.includes(field.name)).map(standardRow)}{pii && customFields.map(field => <tr key={field.field_key}><th scope="row">{field.label}</th><td className="lead-attribute-editable">{field.field_type === "boolean" || field.field_type === "select" ? <select className="lead-attribute-input" aria-label={field.label} value={custom[field.field_key] || ""} disabled={busy} onChange={event => setCustom(current => ({ ...current, [field.field_key]: event.target.value }))}><option value="">Not provided</option>{field.field_type === "boolean" ? <><option value="true">Yes</option><option value="false">No</option></> : field.options.map(option => <option key={option} value={option}>{option}</option>)}</select> : <input className="lead-attribute-input" aria-label={field.label} type={field.field_type === "number" ? "number" : "text"} value={custom[field.field_key] || ""} disabled={busy} onChange={event => setCustom(current => ({ ...current, [field.field_key]: event.target.value }))} />}</td></tr>)}{[["Status", lead.status], ["Lead owner", lead.assignee || "Unassigned"], ["Team", lead.team_name || "-"], ["Next follow-up", formatDate(lead.next_follow_up_at)], ["Source", lead.source_account_name || lead.source_provider], ["Received", formatDate(lead.received_at)], ["Last updated", formatDate(lead.updated_at)]].map(([label, value]) => <tr key={label}><th scope="row">{label}</th><td>{value}</td></tr>)}</></LeadAttributeTable>
+  </div></form>;
+}
+
+function LeadAttributeTable({ title, items, emptyMessage = "No details available.", children }: { title: string; items: [string, string][]; emptyMessage?: string; children?: React.ReactNode }) {
   return <div className="lead-attribute-table-wrap">
     <table className="lead-attribute-table">
       <thead>
         <tr><th className="lead-attribute-title" colSpan={2}>{title}</th></tr>
         <tr className="lead-attribute-columns-head"><th scope="col">Parameter</th><th scope="col">Value</th></tr>
       </thead>
-      <tbody>{items.length ? items.map(([label, value]) => <tr key={label}><th scope="row">{label}</th><td>{value}</td></tr>) : <tr><td className="lead-attribute-empty" colSpan={2}>{emptyMessage}</td></tr>}</tbody>
+      <tbody>{children ? children : items.length ? items.map(([label, value]) => <tr key={label}><th scope="row">{label}</th><td>{value}</td></tr>) : <tr><td className="lead-attribute-empty" colSpan={2}>{emptyMessage}</td></tr>}</tbody>
     </table>
   </div>;
 }

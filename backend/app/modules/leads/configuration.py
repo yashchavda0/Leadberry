@@ -9,6 +9,7 @@ from sqlalchemy import text
 from ..identity.dependencies import User
 from ..identity.service import AccessError, audit
 from .queries import access
+from .forms import require_unmanaged_form
 
 router = APIRouter(prefix="/api/v1", tags=["Lead configuration"])
 
@@ -516,6 +517,7 @@ async def create_custom_field(body: CustomFieldCreate, request: Request, user: U
     if body.field_key in BUILTIN_FIELDS:
         raise AccessError(422, "reserved_custom_field_key")
     async with access(request, user, "settings.manage") as (connection, current):
+        await require_unmanaged_form(connection, current.org_id)
         await connection.execute(
             text(
                 "INSERT INTO crm.lead_custom_fields(org_id,field_key,label,field_type,options,position,is_active) "
@@ -547,6 +549,7 @@ async def update_custom_field(
 ):
     validate_custom_field_input(body)
     async with access(request, user, "settings.manage") as (connection, current):
+        await require_unmanaged_form(connection, current.org_id)
         existing = (
             (
                 await connection.execute(

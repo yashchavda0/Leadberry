@@ -23,8 +23,8 @@ class LeadInput(Input):
     assigned_membership_id: UUID | None = None
     team_id: UUID | None = None
     tags: list[str] = Field(default_factory=list, max_length=20)
-    custom_fields: dict[str, str | int | float | bool | None] = Field(
-        default_factory=dict, max_length=50
+    custom_fields: dict[str, str | int | float | bool | list[str] | None] = Field(
+        default_factory=dict, max_length=250
     )
     next_follow_up_at: AwareDatetime | None = None
 
@@ -55,6 +55,7 @@ class LeadInput(Input):
             or len(key) > 100
             or (isinstance(value, str) and len(value) > 1000)
             or (isinstance(value, float) and not math.isfinite(value))
+            or (isinstance(value, list) and (len(value) > 100 or any(len(item) > 100 for item in value)))
             for key, value in fields.items()
         ):
             raise ValueError("Custom field names and values exceed supported limits")

@@ -22,6 +22,8 @@ from .schemas import (
 )
 from .service import LeadQueryService
 from .configuration import BUILTIN_FIELDS
+from .forms import validate_form_answers
+from .form_schema import FormField, validate_answer
 
 router = APIRouter(prefix="/api/v1", tags=["Leads"])
 
@@ -114,29 +116,11 @@ async def validate_custom_field_values(
             raise AccessError(422, "unknown_custom_field")
         if value is None:
             continue
-        field_type = definition["field_type"]
-        options = definition["options"]
-        valid = (
-            isinstance(value, str)
-            if field_type == "text"
-            else (
-                isinstance(value, (int, float))
-                and not isinstance(value, bool)
-                and math.isfinite(value)
-                if field_type == "number"
-                else (
-                    isinstance(value, bool)
-                    if field_type == "boolean"
-                    else (
-                        isinstance(value, str) and value in options
-                        if field_type == "select"
-                        else False
-                    )
-                )
-            )
-        )
-        if not valid:
-            raise AccessError(422, "invalid_custom_field_value")
+        try:
+            validate_answer(FormField(source="custom", key=key, label=key,
+                field_type=definition["field_type"], options=definition["options"]), value)
+        except ValueError:
+            raise AccessError(422, "invalid_custom_field_value") from None
 
 
 async def apply_status_rules(
@@ -526,6 +510,7 @@ async def create(body: LeadInput, request: Request, user: User):
         ):
             raise AccessError(403, "assignment_exceeds_scope")
         values = body.model_dump()
+        await validate_form_answers(connection, current.org_id, request, values)
         await validate_custom_field_values(
             connection, current.org_id, values["custom_fields"]
         )
@@ -604,6 +589,11 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
                 custom_fields=stored["custom_fields"],
             )
             previous_custom = stored["custom_fields"]
+        previous_values = dict(existing)
+        previous_values["custom_fields"] = previous_custom
+        if "leads.pii.view" not in current.permissions:
+            previous_values.update({key: values[key] for key in hidden})
+        await validate_form_answers(connection, current.org_id, request, values, previous_values)
         await validate_custom_field_values(
             connection, current.org_id, values["custom_fields"], previous_custom
         )

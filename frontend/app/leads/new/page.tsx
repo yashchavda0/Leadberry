@@ -1,5 +1,5 @@
 "use client";
-import LeadForm from "@/components/LeadForm";
+import LeadForm from "@/components/lead-form/LeadCreateForm";
 import Link from "next/link";
 import Icon from "@/components/Icon";
 import { Guard } from "@/components/Session";

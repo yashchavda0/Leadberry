@@ -1,6 +1,11 @@
+import math
+from datetime import date, datetime, time
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, TypeAdapter, model_validator
+
+from ...core.phone import normalize_phone
 
 
 BUILTIN_LABELS = {
@@ -22,7 +27,7 @@ class FormModel(BaseModel):
 class FormCondition(FormModel):
     field: str = Field(pattern=r"^(builtin|custom):[a-z][a-z0-9_]*$", max_length=108)
     operator: Literal["equals", "not_equals", "empty", "not_empty"]
-    value: str | int | float | bool | None = None
+    value: str | int | float | bool | None = Field(default=None, allow_inf_nan=False)
 
 
 class FormField(FormModel):
@@ -116,3 +121,72 @@ def default_form(custom_fields: list[dict]) -> LeadFormSchema:
         fields=fields,
         sections=[FormSection(id="lead", label="Lead details", fields=[f"{field.source}:{field.key}" for field in fields])],
     )
+
+
+def answered(value) -> bool:
+    return value is not None and (bool(value.strip()) if isinstance(value, str) else bool(value) if isinstance(value, list) else True)
+
+
+def field_value(identity: str, values: dict):
+    source, key = identity.split(":", 1)
+    return values.get("custom_fields", {}).get(key) if source == "custom" else values.get(key)
+
+
+def field_visible(field: FormField, fields: dict[str, FormField], values: dict) -> bool:
+    condition = field.visible_when
+    if condition is None:
+        return True
+    dependency = fields[condition.field]
+    if not field_visible(dependency, fields, values):
+        return False
+    value = field_value(condition.field, values)
+    if condition.operator in {"empty", "not_empty"}:
+        return answered(value) == (condition.operator == "not_empty")
+    equal = value == condition.value and (isinstance(value, bool) == isinstance(condition.value, bool))
+    return equal if condition.operator == "equals" else not equal
+
+
+def validate_answer(field: FormField, value) -> None:
+    if value is None:
+        return
+    field_type = field.field_type
+    if field_type in {"multiselect", "checkboxes"}:
+        if not isinstance(value, list) or len(value) > 100 or any(not isinstance(item, str) for item in value):
+            raise ValueError(f"{field.label}: invalid selections")
+        if len(set(value)) != len(value) or any(item not in field.options for item in value):
+            raise ValueError(f"{field.label}: invalid selections")
+        return
+    if field_type == "boolean":
+        if not isinstance(value, bool):
+            raise ValueError(f"{field.label}: choose yes or no")
+        return
+    if field_type in {"number", "integer"}:
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError(f"{field.label}: enter a finite number")
+        if field_type == "integer" and value != int(value):
+            raise ValueError(f"{field.label}: enter a whole number")
+        if field.minimum is not None and value < field.minimum or field.maximum is not None and value > field.maximum:
+            raise ValueError(f"{field.label}: number is outside its allowed range")
+        return
+    if not isinstance(value, str) or len(value) > field.max_length:
+        raise ValueError(f"{field.label}: invalid text value")
+    if not value:
+        return
+    if field_type in {"select", "radio"} and value not in field.options:
+        raise ValueError(f"{field.label}: choose an available option")
+    if field_type == "email":
+        TypeAdapter(EmailStr).validate_python(value)
+    elif field_type == "phone":
+        normalize_phone(value)
+    elif field_type == "url":
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError(f"{field.label}: enter an HTTP or HTTPS URL")
+    elif field_type == "date":
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError(f"{field.label}: invalid date")
+    elif field_type == "datetime":
+        if datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is None:
+            raise ValueError(f"{field.label}: timezone required")
+    elif field_type == "time":
+        time.fromisoformat(value)

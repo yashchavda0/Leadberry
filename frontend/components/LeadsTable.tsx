@@ -78,7 +78,10 @@ export default function LeadsTable({ leads, columns, customFields, onArchive, on
 }
 
 function leadSortValue(column: LeadColumn, lead: Lead): string | number | boolean | null {
-  if (column.startsWith("custom:")) return lead.pii_redacted ? null : lead.custom_fields[column.slice(7)] ?? null;
+  if (column.startsWith("custom:")) {
+    const value = lead.pii_redacted ? null : lead.custom_fields[column.slice(7)] ?? null;
+    return Array.isArray(value) ? value.join(", ") : value;
+  }
   switch (column) {
     case "name": return lead.name;
     case "company": return lead.company;

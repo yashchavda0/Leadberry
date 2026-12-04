@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from app.modules.leads.form_schema import LeadFormSchema, default_form
+from app.modules.leads.form_schema import FormField, LeadFormSchema, answered, default_form, field_visible, validate_answer
 
 
 def test_default_form_keeps_empty_and_filled_fields_together():
@@ -27,3 +27,28 @@ def test_layout_rejects_invalid_placements_and_rules(invalid):
         payload["sections"][0]["fields"].append("custom:answer")
     with pytest.raises(ValidationError):
         LeadFormSchema.model_validate(payload)
+
+
+@pytest.mark.parametrize("value", [False, 0, "0", ["a"]])
+def test_false_and_zero_are_answers(value):
+    assert answered(value)
+
+
+@pytest.mark.parametrize("kind,value,options", [
+    ("number", True, []), ("integer", 1.5, []), ("number", float("inf"), []),
+    ("date", "2026-02-30", []), ("datetime", "2026-12-03T10:00", []),
+    ("url", "javascript:alert(1)", []), ("email", "not-an-email", []),
+    ("multiselect", ["a", "a"], ["a"]), ("checkboxes", ["b"], ["a"]),
+])
+def test_typed_answers_reject_invalid_values(kind, value, options):
+    field = FormField(source="custom", key="answer", label="Answer", field_type=kind, options=options)
+    with pytest.raises(ValueError):
+        validate_answer(field, value)
+
+
+def test_hidden_dependency_does_not_reveal_dependent_fields():
+    first = FormField(source="custom", key="first", label="First", field_type="boolean")
+    second = FormField(source="custom", key="second", label="Second", visible_when={"field": "custom:first", "operator": "equals", "value": True})
+    third = FormField(source="custom", key="third", label="Third", visible_when={"field": "custom:second", "operator": "not_empty"})
+    fields = {f"custom:{field.key}": field for field in [first, second, third]}
+    assert not field_visible(third, fields, {"custom_fields": {"first": False, "second": "historical"}})

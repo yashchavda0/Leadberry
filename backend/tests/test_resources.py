@@ -44,7 +44,9 @@ def test_default_idle_timeout_and_lead_page_limit(monkeypatch):
     )
     assert settings.idle_warning_seconds == 1500
     assert settings.idle_timeout_seconds == 1800
-    parameters = create_app(settings).openapi()["paths"]["/api/v1/leads"]["get"]["parameters"]
+    parameters = create_app(settings).openapi()["paths"]["/api/v1/leads"]["get"][
+        "parameters"
+    ]
     limit = next(parameter for parameter in parameters if parameter["name"] == "limit")
     assert limit["schema"]["maximum"] == 500
 

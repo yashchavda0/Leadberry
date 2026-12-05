@@ -55,7 +55,10 @@ class LeadInput(Input):
             or len(key) > 100
             or (isinstance(value, str) and len(value) > 1000)
             or (isinstance(value, float) and not math.isfinite(value))
-            or (isinstance(value, list) and (len(value) > 100 or any(len(item) > 100 for item in value)))
+            or (
+                isinstance(value, list)
+                and (len(value) > 100 or any(len(item) > 100 for item in value))
+            )
             for key, value in fields.items()
         ):
             raise ValueError("Custom field names and values exceed supported limits")

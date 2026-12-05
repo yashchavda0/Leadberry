@@ -32,13 +32,23 @@ def upgrade() -> None:
     for table in ("lead_form_drafts", "lead_form_revisions"):
         op.execute(f"ALTER TABLE crm.{table} ENABLE ROW LEVEL SECURITY")
         op.execute(f"ALTER TABLE crm.{table} FORCE ROW LEVEL SECURITY")
-        op.execute(f"CREATE POLICY tenant_boundary ON crm.{table} USING(org_id=crm.current_org_id()) WITH CHECK(org_id=crm.current_org_id())")
-        op.execute(f"CREATE TRIGGER immutable_org BEFORE UPDATE ON crm.{table} FOR EACH ROW EXECUTE FUNCTION crm.prevent_tenant_reparenting()")
+        op.execute(
+            f"CREATE POLICY tenant_boundary ON crm.{table} USING(org_id=crm.current_org_id()) WITH CHECK(org_id=crm.current_org_id())"
+        )
+        op.execute(
+            f"CREATE TRIGGER immutable_org BEFORE UPDATE ON crm.{table} FOR EACH ROW EXECUTE FUNCTION crm.prevent_tenant_reparenting()"
+        )
     op.execute("GRANT SELECT,INSERT,UPDATE ON crm.lead_form_drafts TO crm_api")
     op.execute("GRANT SELECT,INSERT ON crm.lead_form_revisions TO crm_api")
-    op.execute("ALTER TABLE crm.lead_custom_fields DROP CONSTRAINT lead_custom_fields_field_type_check")
-    op.execute("ALTER TABLE crm.lead_custom_fields ADD CONSTRAINT lead_custom_fields_field_type_check CHECK(field_type IN ('text','textarea','number','integer','email','phone','url','date','datetime','time','boolean','select','radio','multiselect','checkboxes'))")
+    op.execute(
+        "ALTER TABLE crm.lead_custom_fields DROP CONSTRAINT lead_custom_fields_field_type_check"
+    )
+    op.execute(
+        "ALTER TABLE crm.lead_custom_fields ADD CONSTRAINT lead_custom_fields_field_type_check CHECK(field_type IN ('text','textarea','number','integer','email','phone','url','date','datetime','time','boolean','select','radio','multiselect','checkboxes'))"
+    )
 
 
 def downgrade() -> None:
-    raise RuntimeError("Form revisions contain configuration history; use a reviewed forward migration")
+    raise RuntimeError(
+        "Form revisions contain configuration history; use a reviewed forward migration"
+    )

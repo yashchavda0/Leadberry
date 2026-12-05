@@ -544,6 +544,44 @@ def test_follow_up_pending_edit_archive_and_tenant_scope(owner):
     ]
 
 
+def test_lead_update_preserves_preexisting_missing_status_requirements(owner):
+    created = owner.post("/api/v1/leads", json={"name": "Existing lead"})
+    assert created.status_code == 201, created.text
+    lead = created.json()
+    status = next(
+        item
+        for item in owner.get("/api/v1/lead-statuses").json()["data"]
+        if item["id"] == lead["status_id"]
+    )
+    rules = owner.put(
+        f"/api/v1/lead-statuses/{status['id']}/rules",
+        json={
+            "tag_on_entry": status["tag_on_entry"],
+            "auto_assign": status["auto_assign"],
+            "member_ids": status["member_ids"],
+            "role_ids": status["role_ids"],
+            "required_fields": list(set(status["required_fields"]) | {"phone"}),
+        },
+    )
+    assert rules.status_code == 200, rules.text
+    payload = {
+        "name": lead["name"],
+        "company": "Updated company",
+        "status_id": lead["status_id"],
+        "assigned_membership_id": lead["assigned_membership_id"],
+        "row_version": lead["row_version"],
+    }
+    saved = owner.put(f"/api/v1/leads/{lead['id']}", json=payload)
+    assert saved.status_code == 200, saved.text
+    payload.update(phone="9876543210", row_version=saved.json()["row_version"])
+    completed = owner.put(f"/api/v1/leads/{lead['id']}", json=payload)
+    assert completed.status_code == 200, completed.text
+    payload.update(phone="", row_version=completed.json()["row_version"])
+    cleared = owner.put(f"/api/v1/leads/{lead['id']}", json=payload)
+    assert cleared.status_code == 422, cleared.text
+    assert cleared.json()["code"] == "lead_required_fields_missing"
+
+
 def test_follow_up_date_requirement_is_configurable_per_status(owner):
     statuses = owner.get("/api/v1/lead-statuses").json()["data"]
     targets = [

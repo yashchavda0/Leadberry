@@ -1,3 +1,6 @@
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
 import pytest
 from pydantic import ValidationError
 
@@ -9,6 +12,8 @@ from app.modules.leads.form_schema import (
     field_visible,
     validate_answer,
 )
+from app.modules.leads.routes import apply_status_rules
+from app.modules.identity.service import AccessError
 
 
 def test_default_form_keeps_empty_and_filled_fields_together():
@@ -106,3 +111,45 @@ def test_hidden_dependency_does_not_reveal_dependent_fields():
     assert not field_visible(
         third, fields, {"custom_fields": {"first": False, "second": "historical"}}
     )
+
+
+@pytest.mark.asyncio
+async def test_status_requirements_allow_existing_gaps_but_not_clearing_answers():
+    status_id = uuid4()
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = ["phone", "budget"]
+    connection = MagicMock()
+    connection.execute = AsyncMock(return_value=result)
+    values = {"phone": "", "custom_fields": {"budget": None}}
+    await apply_status_rules(
+        connection, uuid4(), status_id, values, status_id, previous_values=values
+    )
+    with pytest.raises(AccessError) as error:
+        await apply_status_rules(
+            connection,
+            uuid4(),
+            status_id,
+            values,
+            status_id,
+            previous_values={"phone": "123", "custom_fields": {"budget": 0}},
+        )
+    assert error.value.code == "lead_required_fields_missing"
+
+
+@pytest.mark.asyncio
+async def test_status_transition_still_requires_all_answers():
+    result = MagicMock()
+    result.mappings.return_value.first.return_value = None
+    result.scalars.return_value.all.return_value = ["phone"]
+    connection = MagicMock()
+    connection.execute = AsyncMock(return_value=result)
+    with pytest.raises(AccessError) as error:
+        await apply_status_rules(
+            connection,
+            uuid4(),
+            uuid4(),
+            {"phone": ""},
+            uuid4(),
+            previous_values={"phone": ""},
+        )
+    assert error.value.code == "lead_required_fields_missing"

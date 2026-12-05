@@ -117,8 +117,16 @@ async def validate_custom_field_values(
         if value is None:
             continue
         try:
-            validate_answer(FormField(source="custom", key=key, label=key,
-                field_type=definition["field_type"], options=definition["options"]), value)
+            validate_answer(
+                FormField(
+                    source="custom",
+                    key=key,
+                    label=key,
+                    field_type=definition["field_type"],
+                    options=definition["options"],
+                ),
+                value,
+            )
         except ValueError:
             raise AccessError(422, "invalid_custom_field_value") from None
 
@@ -130,6 +138,7 @@ async def apply_status_rules(
     values: dict,
     previous_status_id: UUID | None,
     skip_auto_assignment: bool = False,
+    previous_values: dict | None = None,
 ) -> None:
     entering = previous_status_id != status_id
     rule = None
@@ -170,6 +179,15 @@ async def apply_status_rules(
         key
         for key in required
         if not has_value(values.get(key) if key in BUILTIN_FIELDS else custom.get(key))
+        and (
+            entering
+            or previous_values is None
+            or has_value(
+                previous_values.get(key)
+                if key in BUILTIN_FIELDS
+                else (previous_values.get("custom_fields") or {}).get(key)
+            )
+        )
     ]
     if missing:
         raise AccessError(422, "lead_required_fields_missing")
@@ -593,12 +611,19 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
         previous_values["custom_fields"] = previous_custom
         if "leads.pii.view" not in current.permissions:
             previous_values.update({key: values[key] for key in hidden})
-        await validate_form_answers(connection, current.org_id, request, values, previous_values)
+        await validate_form_answers(
+            connection, current.org_id, request, values, previous_values
+        )
         await validate_custom_field_values(
             connection, current.org_id, values["custom_fields"], previous_custom
         )
         await apply_status_rules(
-            connection, current.org_id, status, values, existing["status_id"]
+            connection,
+            current.org_id,
+            status,
+            values,
+            existing["status_id"],
+            previous_values=previous_values,
         )
         values.update(
             org=current.org_id,

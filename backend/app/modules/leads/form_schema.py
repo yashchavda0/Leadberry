@@ -53,7 +53,13 @@ class FormModel(BaseModel):
 class FormCondition(FormModel):
     field: str = Field(pattern=r"^(builtin|custom):[a-z][a-z0-9_]*$", max_length=108)
     operator: Literal["equals", "not_equals", "empty", "not_empty"]
-    value: str | int | float | bool | None = Field(default=None, allow_inf_nan=False)
+    value: str | int | float | bool | None = None
+
+    @model_validator(mode="after")
+    def finite_comparison(self):
+        if isinstance(self.value, float) and not math.isfinite(self.value):
+            raise ValueError("Comparison value must be finite")
+        return self
 
 
 class FormField(FormModel):
@@ -61,7 +67,7 @@ class FormField(FormModel):
     source: Literal["builtin", "custom"]
     label: str = Field(min_length=1, max_length=100)
     field_type: FieldType = "text"
-    options: list[str] = Field(default_factory=list, max_length=100)
+    options: list[str] = Field(default_factory=list, max_length=1000)
     required: bool = False
     help_text: str = Field(default="", max_length=300)
     width: Literal["half", "full"] = "half"
@@ -118,6 +124,9 @@ class LeadFormSchema(FormModel):
         by_key = {f"{field.source}:{field.key}": field for field in self.fields}
         if len(by_key) != len(self.fields):
             raise ValueError("Field keys must be unique")
+        labels = [field.label.strip().casefold() for field in self.fields]
+        if len(labels) != len(set(labels)):
+            raise ValueError("Field names must be unique")
         if {field.key for field in self.fields if field.source == "builtin"} != set(
             BUILTIN_LABELS
         ):
@@ -218,7 +227,7 @@ def validate_answer(field: FormField, value) -> None:
     if field_type in {"multiselect", "checkboxes"}:
         if (
             not isinstance(value, list)
-            or len(value) > 100
+            or len(value) > 1000
             or any(not isinstance(item, str) for item in value)
         ):
             raise ValueError(f"{field.label}: invalid selections")

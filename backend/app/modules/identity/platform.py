@@ -466,6 +466,8 @@ async def update_user_access(
         )
         if row is None:
             raise AccessError(404, "membership_not_found")
+        if row["status"] == "deleted":
+            raise AccessError(409, "membership_deleted")
         if str(row["email"]).lower() != str(body.confirm_email).lower():
             raise AccessError(422, "confirmation_email_mismatch")
         if row["status"] == "invited" and body.status == "active":
@@ -528,7 +530,7 @@ async def generate_user_password(
             (
                 await connection.execute(
                     text(
-                        "SELECT m.user_id,u.email FROM crm.organization_memberships m "
+                        "SELECT m.user_id,m.status,u.email FROM crm.organization_memberships m "
                         "JOIN crm.app_users u ON u.id=m.user_id WHERE m.org_id=:org AND m.id=:member "
                         "FOR UPDATE OF m,u"
                     ),
@@ -540,6 +542,8 @@ async def generate_user_password(
         )
         if member is None:
             raise AccessError(404, "membership_not_found")
+        if member["status"] == "deleted":
+            raise AccessError(409, "membership_deleted")
         if str(member["email"]).lower() != str(body.confirm_email).lower():
             raise AccessError(422, "confirmation_email_mismatch")
         temporary_password = secrets.token_urlsafe(24)

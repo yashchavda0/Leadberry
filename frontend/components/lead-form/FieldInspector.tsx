@@ -12,7 +12,7 @@ function ChoiceOptions({ field, onChange }: { field: FormField; onChange: (field
   useEffect(() => setBulkText(field.options.join("\n")), [field.options]);
 
   function replaceOptions() {
-    const options = bulkText.split(/\r?\n/).map(option => option.trim()).filter(Boolean);
+    const options = bulkText.split(/\r?\n/).map(option => option.trim()).filter(Boolean).slice(0, 1000);
     if (options.length) onChange({ ...field, options });
   }
 
@@ -24,7 +24,7 @@ function ChoiceOptions({ field, onChange }: { field: FormField; onChange: (field
         <input className="input" aria-label={`Option ${index + 1}`} placeholder={`Option ${index + 1}`} value={option} maxLength={100} onChange={event => onChange({ ...field, options: field.options.map((item, itemIndex) => itemIndex === index ? event.target.value : item) })} />
         <Button type="button" variant="ghost" size="icon" title={`Remove option ${index + 1}`} aria-label={`Remove option ${index + 1}`} disabled={field.options.length <= 1} onClick={() => onChange({ ...field, options: field.options.filter((_, itemIndex) => itemIndex !== index) })}><Trash2 size={16} /></Button>
       </div>)}
-      <Button className="field-option-add" type="button" variant="outline" onClick={() => onChange({ ...field, options: [...field.options, `Option ${field.options.length + 1}`] })}><Plus size={16} />Add option</Button>
+      <Button className="field-option-add" type="button" variant="outline" disabled={field.options.length >= 1000} onClick={() => onChange({ ...field, options: [...field.options, `Option ${field.options.length + 1}`] })}><Plus size={16} />Add option</Button>
       <details className="field-options-bulk">
         <summary>Paste or replace options</summary>
         <textarea className="input" rows={4} aria-label="Options, one per line" placeholder="Enter one option per line" value={bulkText} onChange={event => setBulkText(event.target.value)} />

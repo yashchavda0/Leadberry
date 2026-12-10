@@ -49,8 +49,8 @@ export default function LeadSectionEditor({ lead, published, sectionId, readOnly
     } catch (failure) { notify.error(errorMessage(failure), { title: "Section could not be saved" }); }
     finally { setBusy(false); }
   }
-  return <form ref={root} onSubmit={save} className="lead-schema-editor">
+  return <form ref={root} onSubmit={save} className="lead-schema-editor lead-section-details">
     <header className="schema-section-header"><h2>{section.label}</h2>{!readOnly && <div className="actions"><span className="small muted" role="status">{sectionDirty ? "Unsaved changes" : ""}</span><Button type="submit" size="sm" disabled={busy || !sectionDirty}>{busy ? "Saving..." : "Save section"}</Button></div>}</header>
-    <SectionFields schema={published.definition} sectionId={section.id} values={state.draft} onChange={draft => setState(current => ({ ...current, draft }))} pii={!lead.pii_redacted} disabled={busy} readOnly={readOnly} />
+    <div className="lead-section-fields" role="region" aria-label={`${section.label} fields`} tabIndex={0}><SectionFields schema={published.definition} sectionId={section.id} values={state.draft} onChange={draft => setState(current => ({ ...current, draft }))} pii={!lead.pii_redacted} disabled={busy} readOnly={readOnly} detailLayout /></div>
   </form>;
 }

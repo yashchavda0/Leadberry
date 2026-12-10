@@ -165,8 +165,8 @@ export default function OrganizationDetailPage() {
             <td><span className={`platform-state ${user.status}`}>{user.status}</span></td>
             <td>{user.is_owner ? "Owner" : "Member"}</td>
             {isAdmin && <td><div className="platform-user-actions">
-              {user.status !== "invited" && <Button variant="outline" size="sm" onClick={() => setPendingAction({ user, kind: user.status === "active" ? "disable" : "enable" })}>{user.status === "active" ? "Revoke" : "Restore"}</Button>}
-              <Button variant="outline" size="sm" onClick={() => setPendingAction({ user, kind: "password" })}>Generate password</Button>
+              {user.status !== "invited" && user.status !== "deleted" && <Button variant="outline" size="sm" onClick={() => setPendingAction({ user, kind: user.status === "active" ? "disable" : "enable" })}>{user.status === "active" ? "Revoke" : "Restore"}</Button>}
+              {user.status !== "deleted" && <Button variant="outline" size="sm" onClick={() => setPendingAction({ user, kind: "password" })}>Generate password</Button>}
             </div></td>}
           </tr>)}</tbody>
         </table></div>

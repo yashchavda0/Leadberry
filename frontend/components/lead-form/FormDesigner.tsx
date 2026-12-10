@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Layers, Pencil, Plus, Redo2, Save, Search, Undo2, Upload } from "lucide-react";
 import { crm, errorMessage } from "@/lib/crm";
-import { type Condition, FIELD_TYPES, type FormDraft, type FormField, type FormSchema, type FormSection, identity } from "@/lib/lead-form";
+import { type Condition, duplicateLabelFields, FIELD_TYPES, type FormDraft, type FormField, type FormSchema, type FormSection, identity } from "@/lib/lead-form";
 import { useSession } from "@/components/Session";
 import { useNotify } from "@/components/Notifications";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -84,6 +84,11 @@ export default function FormDesigner({ initial }: { initial: FormDraft }) {
       return;
     }
     const fields = target.key === null ? [...schema.fields, field] : schema.fields.map(item => identity(item) === previous ? field : item);
+    const duplicates = duplicateLabelFields(fields);
+    if (duplicates.length) {
+      notify.warning(`Field name "${duplicates[0]}" is already in use. Use a unique name.`);
+      return;
+    }
     const sections = schema.sections.map(section => {
       const others = section.fields.filter(item => item !== previous);
       if (section.id !== sectionId) return { ...section, fields: others };
@@ -101,7 +106,11 @@ export default function FormDesigner({ initial }: { initial: FormDraft }) {
       return;
     }
     const key = `field_${crypto.randomUUID().replaceAll("-", "")}`;
-    const field: FormField = { source: "custom", key, label: "", field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null };
+    const existingNames = new Set(schema.fields.map(item => item.label.trim().toLocaleLowerCase()));
+    let label = "Untitled field";
+    let suffix = 2;
+    while (existingNames.has(label.toLocaleLowerCase())) label = `Untitled field ${suffix++}`;
+    const field: FormField = { source: "custom", key, label, field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null };
     setEditTarget({ key: null, sectionId: activeSection === "all" ? "lead" : activeSection, field });
   }
 
@@ -118,6 +127,10 @@ export default function FormDesigner({ initial }: { initial: FormDraft }) {
 
   async function saveDraft() {
     const definition = { ...schema, fields: schema.fields.map(item => ({ ...item, options: item.options.map(option => option.trim()).filter(Boolean) })) };
+    const duplicates = duplicateLabelFields(definition.fields);
+    if (duplicates.length) {
+      throw new Error(`Field name "${duplicates[0]}" is used more than once. Use a unique name.`);
+    }
     const result = await crm<{ version: number }>("/lead-form/draft", { method: "PUT", body: JSON.stringify({ version, definition }) });
     setVersion(result.version); setSaved(JSON.stringify(schema));
     return result.version;

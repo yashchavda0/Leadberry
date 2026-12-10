@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { crm, errorMessage, homeFor, isServiceError } from "@/lib/crm";
+import { rememberedPage } from "@/lib/resume-page";
 import { useSession } from "./Session";
 import Icon from "./Icon";
 import OrganizationProfileStep from "./OrganizationProfileStep";
@@ -30,8 +31,9 @@ export default function AuthForm({ mode }: { mode: "login" | "onboard" | "invite
         sessionStorage.setItem("crm-verification-next", mode === "invite" ? "/account/setup" : homeFor(identity));
         router.replace("/verify-email");
       }
+      else if (identity?.password_change_required) router.replace("/password-change");
       else if (identity && mode === "onboard") { notify.success("Your workspace is ready.", { title: "Workspace created" }); setProfileStep({ name: String(values.organization_name), timezone: String(values.timezone), home: homeFor(identity) }); }
-      else if (identity) { notify.success(mode === "login" ? "You are signed in." : "You have joined the organization.", { title: mode === "login" ? "Welcome back" : "Invitation accepted" }); router.replace(mode === "invite" ? "/account/setup" : homeFor(identity)); }
+      else if (identity) { notify.success(mode === "login" ? "You are signed in." : "You have joined the organization.", { title: mode === "login" ? "Welcome back" : "Invitation accepted" }); router.replace(mode === "invite" ? "/account/setup" : rememberedPage(identity) || homeFor(identity)); }
       else notify.warning("Sign-in succeeded but the workspace could not load. Retry sign-in or contact your administrator.", { title: "Workspace unavailable" });
     } catch (error) { notify.error(errorMessage(error), { title: isServiceError(error) ? "Service unavailable" : mode === "login" ? "Sign-in failed" : mode === "onboard" ? "Workspace could not be created" : "Invitation could not be accepted", duration: isServiceError(error) ? 10000 : undefined }); }
     finally { setBusy(false); }

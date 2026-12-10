@@ -1,5 +1,5 @@
 fastapi>=0.115,<0.116
-uvicorn[standard]>=0.30,<0.36
+uvicorn[standard]>=0.54,<0.55
 httpx>=0.27
 python-dotenv>=1.0
 SQLAlchemy>=2.0.36,<2.1
@@ -11,3 +11,4 @@ argon2-cffi>=23.1,<26
 cryptography>=43,<48
 email-validator>=2.2,<3
 openpyxl>=3.1,<4
+reportlab>=4.2,<5

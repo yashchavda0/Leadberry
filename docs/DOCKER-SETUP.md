@@ -66,11 +66,9 @@ docker compose up -d --wait
 # 2. Migrations (once after setup and after pulling new migrations)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-LocalBackend.ps1 -Action Migrate
 
-# 3. Backend API on http://localhost:8000 (run from the backend folder)
-#    No env vars needed: the app reads .docker-secrets/postgres_password itself.
-Set-Location .\backend
-.\.venv\Scripts\python.exe -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --loop app.core.event_loop:selector_event_loop --reload
-Set-Location ..
+# 3. Backend API on http://localhost:8000 (restart after backend code changes)
+#    The launcher reads the local database secret and selects the Windows event loop.
+.\backend\.venv\Scripts\python.exe .\scripts\Invoke-LocalBackend.py run --no-worker
 
 # 4. Marketplace connector worker (keep it running; serves every organization)
 #    Tests and lead syncs stay "queued" until this is running.

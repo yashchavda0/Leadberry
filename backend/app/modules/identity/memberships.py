@@ -21,8 +21,12 @@ async def memberships(
     user: User,
     limit: int = Query(50, ge=1, le=100),
     after: UUID | None = None,
+    include_disabled: bool = True,
+    include_deleted: bool = False,
 ):
     if "users.view" not in user.permissions:
+        raise AccessError(403, "permission_denied")
+    if include_deleted and "users.manage" not in user.permissions:
         raise AccessError(403, "permission_denied")
     async with tenant_transaction(identity(request).engine, user.org_id) as connection:
         rows = (
@@ -36,10 +40,12 @@ async def memberships(
                         "ARRAY[]::uuid[]) AS role_ids "
                         "FROM crm.organization_memberships m JOIN crm.app_users u ON u.id=m.user_id LEFT JOIN crm.membership_roles r "
                         "ON r.org_id=m.org_id AND r.membership_id=m.id "
-                        "WHERE m.org_id=:org AND (CAST(:after AS uuid) IS NULL OR m.id>:after) "
+                        "WHERE m.org_id=:org AND (:include_disabled OR m.status<>'disabled') "
+                        "AND (:include_deleted OR m.status<>'deleted') "
+                        "AND (CAST(:after AS uuid) IS NULL OR m.id>:after) "
                         "GROUP BY m.org_id,m.id,u.email ORDER BY m.id LIMIT :limit"
                     ),
-                    {"org": user.org_id, "after": after, "limit": limit + 1},
+                    {"org": user.org_id, "after": after, "limit": limit + 1, "include_disabled": include_disabled, "include_deleted": include_deleted},
                 )
             )
             .mappings()
@@ -48,9 +54,9 @@ async def memberships(
         total = (
             await connection.scalar(
                 text(
-                    "SELECT count(*) FROM crm.organization_memberships WHERE org_id=:org"
+                    "SELECT count(*) FROM crm.organization_memberships WHERE org_id=:org AND (:include_disabled OR status<>'disabled') AND (:include_deleted OR status<>'deleted')"
                 ),
-                {"org": user.org_id},
+                {"org": user.org_id, "include_disabled": include_disabled, "include_deleted": include_deleted},
             )
             if after is None
             else None
@@ -180,12 +186,12 @@ async def read_invitation(
 
 
 @router.delete("/memberships/{membership_id}")
-async def deactivate_membership(membership_id: UUID, request: Request, user: User):
+async def delete_membership(membership_id: UUID, request: Request, user: User):
     await update_membership(
         request.app.state.database_engine,
         user,
         membership_id,
         MembershipUpdate(status="disabled"),
-        deactivate_only=True,
+        delete_only=True,
     )
-    return {"id": membership_id, "status": "disabled"}
+    return {"id": membership_id, "status": "deleted"}

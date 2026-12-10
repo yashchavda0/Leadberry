@@ -64,6 +64,15 @@ export const FIELD_TYPES: Record<FieldType, string> = {
   checkboxes: "Checkbox group",
 };
 export const identity = (field: FormField) => `${field.source}:${field.key}`;
+export const duplicateLabelFields = (fields: FormField[]) => {
+  const names = new Map<string, string[]>();
+  for (const field of fields) {
+    const name = field.label.trim().toLocaleLowerCase();
+    if (!name) continue;
+    names.set(name, [...(names.get(name) || []), identity(field)]);
+  }
+  return [...names.entries()].filter(([, identities]) => identities.length > 1).map(([name]) => name);
+};
 export const isPinned = (key: string) =>
   ["builtin:name", "builtin:phone", "builtin:email"].includes(key);
 export const isSensitive = (field: FormField) =>
@@ -151,7 +160,11 @@ export function answerPayload(values: Answers, pii: boolean, lead?: Lead) {
       if (!key.startsWith("custom:")) continue;
       if (!hasAnswer(value)) delete custom[key.slice(7)];
       else
-        custom[key.slice(7)] = typeof value === "string" ? value.trim() : value;
+        custom[key.slice(7)] = Array.isArray(value)
+          ? value.join(",")
+          : typeof value === "string"
+            ? value.trim()
+            : value;
     }
   return {
     name: stringValue("name"),

@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.modules.leads.form_schema import (
+    FormCondition,
     FormField,
     LeadFormSchema,
     answered,
@@ -66,6 +67,43 @@ def test_layout_rejects_invalid_placements_and_rules(invalid):
         LeadFormSchema.model_validate(payload)
 
 
+@pytest.mark.parametrize("value", ["Best case", "", True, False, 0, 1.5, None])
+def test_visibility_condition_accepts_comparison_values(value):
+    assert FormCondition(field="custom:scenario", operator="equals", value=value).value == value
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_visibility_condition_rejects_nonfinite_numbers(value):
+    with pytest.raises(ValidationError):
+        FormCondition(field="custom:scenario", operator="equals", value=value)
+
+
+def test_duplicate_field_labels_are_rejected():
+    schema = default_form([]).model_dump()
+    schema["fields"] += [
+        {"source": "custom", "key": "first", "label": "Budget", "field_type": "text", "options": []},
+        {"source": "custom", "key": "second", "label": " budget ", "field_type": "text", "options": []},
+    ]
+    schema["sections"][0]["fields"] += ["custom:first", "custom:second"]
+    with pytest.raises(ValidationError):
+        LeadFormSchema.model_validate(schema)
+
+
+def test_choice_fields_support_more_than_100_options():
+    choices = [f"Option {index}" for index in range(120)]
+    field = FormField(source="custom", key="choices", label="Choices", field_type="checkboxes", options=choices)
+    validate_answer(field, choices)
+    assert len(field.options) == 120
+
+
+def test_choice_fields_reject_more_than_1000_selections():
+    options = [f"Option {index}" for index in range(1000)]
+    selections = [f"Option {index}" for index in range(1001)]
+    field = FormField(source="custom", key="choices", label="Choices", field_type="multiselect", options=options)
+    with pytest.raises(ValueError):
+        validate_answer(field, selections)
+
+
 @pytest.mark.parametrize("value", [False, 0, "0", ["a"]])
 def test_false_and_zero_are_answers(value):
     assert answered(value)
@@ -111,6 +149,93 @@ def test_hidden_dependency_does_not_reveal_dependent_fields():
     assert not field_visible(
         third, fields, {"custom_fields": {"first": False, "second": "historical"}}
     )
+
+
+def test_single_lead_exports_preserve_visible_sections_and_safe_values():
+    from io import BytesIO
+    from zoneinfo import ZoneInfo
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+    from app.modules.leads.export import single_lead_excel, single_lead_pdf, single_lead_sections
+
+    definition = default_form([
+        {"field_key": "approved", "label": "Approved", "field_type": "boolean", "options": []},
+        {"field_key": "note", "label": "Private note", "field_type": "text", "options": []},
+    ])
+    payload = definition.model_dump()
+    payload["fields"][-1]["visible_when"] = {"field": "custom:approved", "operator": "equals", "value": True}
+    definition = LeadFormSchema.model_validate(payload)
+    lead = {"name": "=HYPERLINK(1)", "email": "private@example.com", "custom_fields": {"approved": False, "note": "hidden secret"}, "tags": []}
+    sections = single_lead_sections(lead, definition, pii=True)
+    excel = load_workbook(BytesIO(single_lead_excel(sections, ZoneInfo("UTC"))))
+    rows = list(excel.active.values)
+    assert ("Name", "=HYPERLINK(1)") in rows
+    assert ("Approved", "No") in rows
+    assert all("hidden secret" not in str(row) for row in rows)
+    name_cell = next(row[1] for row in excel.active.iter_rows() if row[0].value == "Name")
+    assert name_cell.data_type == "s"
+    pdf = PdfReader(BytesIO(single_lead_pdf(sections, ZoneInfo("UTC"))))
+    pdf_text = "\n".join(page.extract_text() for page in pdf.pages)
+    assert "=HYPERLINK(1)" in pdf_text
+    assert "Approved" in pdf_text and "No" in pdf_text
+    assert "hidden secret" not in pdf_text
+    restricted = single_lead_sections(lead, definition, pii=False)
+    assert all(label not in {"Email", "Approved", "Private note"} for _, rows in restricted for label, _ in rows)
+
+
+def test_single_lead_pdf_handles_long_multiline_values():
+    from io import BytesIO
+    from zoneinfo import ZoneInfo
+    from pypdf import PdfReader
+    from app.modules.leads.export import single_lead_pdf
+
+    content = single_lead_pdf([("Details & notes", [("Enquiry", "<tag>\n" + "Long text " * 1000)])], ZoneInfo("UTC"))
+    pages = PdfReader(BytesIO(content)).pages
+    assert len(pages) > 1
+    assert "Details & notes" in pages[0].extract_text()
+    assert "Details & notes" in pages[1].extract_text()
+    assert "<tag>" in pages[0].extract_text()
+
+
+def test_single_lead_pdf_places_sections_side_by_side():
+    from io import BytesIO
+    from zoneinfo import ZoneInfo
+    from pypdf import PdfReader
+    from app.modules.leads.export import single_lead_pdf
+
+    content = single_lead_pdf([
+        ("First section", [("First field", "First value")]),
+        ("Second section", [("Second field", "Second value")]),
+        ("Third section", [("Third field", "Third value")]),
+    ], ZoneInfo("UTC"))
+    pages = PdfReader(BytesIO(content)).pages
+    positions = {}
+    def capture(text, matrix, text_matrix, font, font_size):
+        for name in ("First section", "Second section"):
+            if name in text:
+                positions[name] = (matrix[4] + text_matrix[4], matrix[5] + text_matrix[5])
+    first_page = pages[0].extract_text(visitor_text=capture)
+    assert positions["Second section"][0] > positions["First section"][0] + 100
+    assert abs(positions["Second section"][1] - positions["First section"][1]) < 2
+    assert "First field" in first_page and "First value" in first_page
+    assert "Second field" in first_page and "Second value" in first_page
+    assert "Third section" in "\n".join(page.extract_text() for page in pages[1:])
+
+
+@pytest.mark.parametrize("count", [1, 2, 5, 9])
+def test_single_lead_pdf_handles_variable_sections(count):
+    from io import BytesIO
+    from zoneinfo import ZoneInfo
+    from pypdf import PdfReader
+    from app.modules.leads.export import single_lead_pdf
+
+    sections = [(f"Section {index}", [(f"Field {index}", f"Value {index}")]) for index in range(count)]
+    pages = PdfReader(BytesIO(single_lead_pdf(sections, ZoneInfo("UTC")))).pages
+    text = "\n".join(page.extract_text() for page in pages)
+    for index in range(count):
+        assert f"Section {index}" in text
+        assert f"Field {index}" in text
+        assert f"Value {index}" in text
 
 
 @pytest.mark.asyncio

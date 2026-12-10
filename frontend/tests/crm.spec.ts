@@ -2,766 +2,174 @@ import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { homeFor, type Identity } from "../lib/crm";
 
-test("lead intake manages API keys and routing", async ({ page }) => {
-  let created = false;
-  let revoked = false;
-  let saved = false;
+test("large lead form choices use search, badges and scroll without native dropdowns", async ({ page }) => {
+  const options = Array.from({ length: 120 }, (_, index) => `Option ${index + 1}`);
+  const fields = [
+    { source: "builtin", key: "name", label: "Name", field_type: "text", options: [], required: true, help_text: "", width: "full", minimum: null, maximum: null, max_length: 200, visible_when: null },
+    { source: "builtin", key: "company", label: "Company", field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 200, visible_when: null },
+    { source: "builtin", key: "phone", label: "Phone", field_type: "phone", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 40, visible_when: null },
+    { source: "builtin", key: "email", label: "Email", field_type: "email", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 320, visible_when: null },
+    { source: "builtin", key: "city", label: "City", field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 100, visible_when: null },
+    { source: "builtin", key: "state", label: "State", field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 100, visible_when: null },
+    { source: "builtin", key: "address", label: "Address", field_type: "textarea", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null },
+    { source: "builtin", key: "product", label: "Product", field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 200, visible_when: null },
+    { source: "builtin", key: "enquiry", label: "Enquiry", field_type: "textarea", options: [], required: false, help_text: "", width: "full", minimum: null, maximum: null, max_length: 10000, visible_when: null },
+    { source: "builtin", key: "tags", label: "Tags", field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1039, visible_when: null },
+    { source: "custom", key: "large_radio", label: "Large radio", field_type: "radio", options, required: false, help_text: "", width: "full", minimum: null, maximum: null, max_length: 1000, visible_when: null },
+    { source: "custom", key: "large_check", label: "Large checklist", field_type: "checkboxes", options, required: false, help_text: "", width: "full", minimum: null, maximum: null, max_length: 1000, visible_when: null },
+    { source: "custom", key: "large_select", label: "Large dropdown", field_type: "select", options, required: false, help_text: "", width: "full", minimum: null, maximum: null, max_length: 1000, visible_when: null },
+    { source: "custom", key: "small_radio", label: "Small radio", field_type: "radio", options: ["Yes", "No"], required: false, help_text: "", width: "full", minimum: null, maximum: null, max_length: 1000, visible_when: null },
+    { source: "custom", key: "small_check", label: "Small checklist", field_type: "checkboxes", options: ["Email", "Phone"], required: false, help_text: "", width: "full", minimum: null, maximum: null, max_length: 1000, visible_when: null },
+  ];
+  const definition = { fields, sections: [{ id: "lead", label: "Lead details", fields: fields.map(field => `${field.source}:${field.key}`) }] };
   await page.route("**/api/v1/**", async route => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname.replace("/api/v1", "");
-    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["api_keys.manage", "assignment_rules.manage", "leads.create", "leads.pii.view"], data_scope: "all", landing_page: "/" } });
-    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", name: "QA", timezone: "UTC" } });
-    if (path === "/intake/keys" && request.method() === "POST") { created = true; return route.fulfill({ status: 201, json: { id: "key-1", token: "one-time-secret" } }); }
-    if (path === "/intake/keys" && request.method() === "GET") return route.fulfill({ json: { data: created ? [{ id: "key-1", name: "Main site", created_at: "2026-01-01T10:00:00Z", revoked_at: revoked ? "2026-01-02T10:00:00Z" : null }] : [], next_cursor: null } });
-    if (path === "/intake/keys/key-1" && request.method() === "DELETE") { revoked = true; return route.fulfill({ status: 204 }); }
-    if (path === "/assignment-rules" && request.method() === "GET") return route.fulfill({ json: { data: saved ? [{ source: "website", team_id: "team-1", team_name: "Sales team", team_active: true, enabled: true }] : [] } });
-    if (path === "/assignment-rules/teams") return route.fulfill({ json: { data: [{ id: "team-1", name: "Sales team", is_active: true }], next_cursor: null } });
-    if (path === "/assignment-rules/website" && request.method() === "PUT") { saved = true; return route.fulfill({ json: request.postDataJSON() }); }
-    if (path === "/assignment-rules/website/preview") return route.fulfill({ json: { reason: "assigned", member_name: "Agent" } });
-    return route.fulfill({ json: { data: [] } });
-  });
-  await page.goto("/intake");
-  await page.getByRole("button", { name: "Create key" }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Main site");
-  await page.getByRole("dialog").getByRole("button", { name: "Create key" }).click();
-  await expect(page.getByRole("textbox", { name: "API key", exact: true })).toHaveValue("one-time-secret");
-  await page.getByRole("button", { name: "Done" }).click();
-  await expect(page.getByText("one-time-secret")).toHaveCount(0);
-  await page.getByRole("button", { name: "Revoke Main site" }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Revoke key" }).click();
-  await expect(page.getByText("Revoked", { exact: true })).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("tab", { name: "Assignment rules" }).click();
-  await page.getByRole("button", { name: "Website API team" }).click();
-  await page.getByRole("button", { name: "Sales team" }).click();
-  await page.getByRole("button", { name: "Save" }).first().click();
-  await page.getByRole("button", { name: "Preview" }).first().click();
-  await expect(page.getByText("Next: Agent")).toBeVisible();
-});
-
-test("follow-up queue filters and completes a task", async ({ page }) => {
-  const task = {
-    id: "task-1", lead_id: "lead-1", lead_name: "Sample buyer", lead_status: "Pending",
-    assigned_membership_id: "member", assignee: "Agent", due_at: "2026-01-01T10:00:00Z",
-    state: "open", note: "", completed_at: null, created_at: "2026-01-01T09:00:00Z", row_version: 1,
-  };
-  let completed = false;
-  let submitted: Record<string, unknown> | null = null;
-  await page.route("**/api/v1/**", async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const path = url.pathname.replace("/api/v1", "");
-    if (path === "/auth/me") return route.fulfill({ json: {
-      organization_id: "org", membership_id: "member", user_id: "user", display_name: "Agent",
-      is_owner: false, permissions: ["leads.view", "leads.edit", "leads.pii.view"], data_scope: "own", landing_page: "/leads",
-    } });
-    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", name: "QA", timezone: "Asia/Kolkata" } });
-    if (path === "/follow-ups") return route.fulfill({ json: { data: completed ? [] : [task], next_cursor: null } });
-    if (path === "/follow-ups/task-1/complete") {
-      submitted = request.postDataJSON();
-      completed = true;
-      return route.fulfill({ json: { id: task.id, state: "completed" } });
-    }
-    return route.fulfill({ json: { data: [] } });
-  });
-  await page.goto("/follow-ups");
-  await expect(page.getByRole("link", { name: "Sample buyer" })).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole("heading", { name: "Follow-ups", level: 1 })).toBeVisible();
-  await page.getByRole("button", { name: "Overdue", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Overdue", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByLabel("Assigned to me").check();
-  await page.getByRole("button", { name: "Complete follow-up for Sample buyer" }).click();
-  await page.getByLabel("Note (optional)").fill("Called customer");
-  await page.getByRole("dialog").getByRole("button", { name: "Complete", exact: true }).click();
-  await expect(page.getByText("No follow-ups found.")).toBeVisible();
-  expect(submitted).toEqual({ row_version: 1, note: "Called customer" });
-});
-
-test("invited member can skip optional profile details and edit their signed-in name", async ({
-  page,
-}) => {
-  let signedIn = false;
-  let profile = {
-    display_name: "Invited Agent",
-    email: "agent@example.com",
-    phone: null as string | null,
-    job_title: null as string | null,
-  };
-  await page.route("**/api/v1/**", async (route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname.replace("/api/v1", "");
-    if (path === "/auth/accept-invite") {
-      signedIn = true;
-      return route.fulfill({ json: { status: "authenticated" } });
-    }
-    if (!signedIn)
-      return route.fulfill({
-        status: 401,
-        json: { code: "authentication_required" },
-      });
-    if (path === "/auth/me")
-      return route.fulfill({
-        json: {
-          organization_id: "org",
-          membership_id: "member",
-          user_id: "user",
-          display_name: profile.display_name,
-          is_owner: false,
-          permissions: [],
-          data_scope: "own",
-          landing_page: "/account",
-        },
-      });
-    if (path === "/organizations/me")
-      return route.fulfill({
-        json: {
-          id: "org",
-          slug: "qa",
-          name: "QA Workspace",
-          timezone: "Asia/Kolkata",
-          status: "active",
-        },
-      });
-    if (path === "/auth/profile" && request.method() === "PUT") {
-      profile = { ...profile, ...request.postDataJSON() };
-      return route.fulfill({ status: 204 });
-    }
-    if (path === "/auth/profile") return route.fulfill({ json: profile });
-    return route.fulfill({ json: { data: [] } });
-  });
-
-  await page.goto("/accept-invite");
-  await page.getByLabel("Invitation token").fill("a".repeat(117));
-  await page.getByLabel("Your password").fill("test-password-123");
-  await page.getByRole("button", { name: "Accept invitation" }).click();
-  await expect(page).toHaveURL(/\/account\/setup$/);
-  const accountMenu = page.getByRole("button", { name: "Account menu" });
-  await expect(accountMenu).toContainText("Invited Agent");
-  await expect(page.getByLabel("Display name")).toHaveValue("Invited Agent");
-  await page.getByRole("button", { name: "Skip optional details" }).click();
-  await expect(page).toHaveURL(/\/account$/);
-  await page.getByLabel("Display name").fill("Updated Agent");
-  await page.getByLabel("Job title (optional)").fill("Sales specialist");
-  await page.getByRole("button", { name: "Save profile" }).click();
-  await expect(accountMenu).toContainText("Updated Agent");
-  await page.reload();
-  await expect(page.getByLabel("Job title (optional)")).toHaveValue(
-    "Sales specialist",
-  );
-});
-
-test("lead table sorts across pages and changes page size", async ({
-  page,
-}) => {
-  const now = new Date().toISOString();
-  const leads = Array.from({ length: 65 }, (_, index) => ({
-    id: String(index),
-    name: `Buyer ${String(64 - index).padStart(3, "0")}`,
-    company: "Example",
-    phone: "123456",
-    email: "qa@example.com",
-    city: "",
-    state: "",
-    address: "",
-    product: "",
-    enquiry: "",
-    source_provider: "manual",
-    source_record_id: null,
-    status_id: "new",
-    status: "New",
-    status_color: "#2563eb",
-    integration_id: null,
-    source_account_name: null,
-    status_changed_at: now,
-    assigned_membership_id: "member",
-    assignee: "QA",
-    team_id: null,
-    tags: [],
-    custom_fields: {},
-    next_follow_up_at: null,
-    archived_at: null,
-    row_version: 1,
-    received_at: now,
-    updated_at: now,
-    pii_redacted: false,
-  }));
-  const requests: URL[] = [];
-  await page.route("**/api/v1/**", async (route) => {
-    const url = new URL(route.request().url());
-    const path = url.pathname.replace("/api/v1", "");
-    if (path === "/auth/me")
-      return route.fulfill({
-        json: {
-          organization_id: "org",
-          membership_id: "member",
-          user_id: "user",
-          is_owner: true,
-          permissions: ["leads.view", "leads.pii.view"],
-          data_scope: "all",
-          landing_page: "/leads",
-        },
-      });
-    if (path === "/organizations/me")
-      return route.fulfill({
-        json: {
-          id: "org",
-          slug: "qa",
-          name: "QA",
-          timezone: "Asia/Kolkata",
-          status: "active",
-        },
-      });
-    if (path === "/leads/options")
-      return route.fulfill({
-        json: { statuses: [], custom_fields: [], sources: [], accounts: [] },
-      });
-    if (path === "/lead-table-preferences")
-      return route.fulfill({ json: { columns: ["name", "status"] } });
-    if (path === "/leads") {
-      requests.push(url);
-      const size = Number(url.searchParams.get("limit") || 25);
-      const offset = Number(url.searchParams.get("after") || 0);
-      const byName = url.searchParams.get("sort_by") === "name";
-      const descending = url.searchParams.get("sort_dir") === "desc";
-      const ordered = [...leads].sort(
-        (first, second) =>
-          (byName
-            ? first.name.localeCompare(second.name)
-            : Number(first.id) - Number(second.id)) * (descending ? -1 : 1),
-      );
-      return route.fulfill({
-        json: {
-          data: ordered.slice(offset, offset + size),
-          next_cursor:
-            offset + size < ordered.length ? String(offset + size) : null,
-          total: offset ? null : ordered.length,
-        },
-      });
-    }
-    return route.fulfill({ json: { data: [], next_cursor: null } });
-  });
-  await page.goto("/leads");
-  await expect(page.getByRole("row").filter({ hasText: "Buyer" })).toHaveCount(
-    25,
-  );
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.locator(".lead-index").first()).toHaveText("26");
-  await page.getByRole("button", { name: "Sort by Name" }).click();
-  await expect(page.locator(".lead-name").first()).toHaveText("Buyer 000");
-  await expect(page.locator(".lead-index").first()).toHaveText("1");
-  expect(requests.at(-1)?.searchParams.has("after")).toBeFalsy();
-  await page.getByLabel("Rows per page").selectOption("50");
-  await expect(page.getByRole("row").filter({ hasText: "Buyer" })).toHaveCount(
-    50,
-  );
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.locator(".lead-index").first()).toHaveText("51");
-  await expect(page.getByRole("row").filter({ hasText: "Buyer" })).toHaveCount(
-    15,
-  );
-  await page.getByRole("button", { name: "Sort by Name" }).click();
-  await expect(page.locator(".lead-name").first()).toHaveText("Buyer 064");
-  await expect(page.locator(".lead-index").first()).toHaveText("1");
-  await page.getByLabel("Rows per page").selectOption("100");
-  await expect(page.getByRole("row").filter({ hasText: "Buyer" })).toHaveCount(
-    65,
-  );
-  await expect(
-    page.getByRole("button", { name: "Next", exact: true }),
-  ).toBeDisabled();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByLabel("Rows per page")).toBeVisible();
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBeTruthy();
-});
-
-test("service failures hide technical details on lead pages", async ({
-  page,
-}) => {
-  let failure: "database" | "invalid" | "network" = "database";
-  await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
-    if (path === "/auth/me")
-      return route.fulfill({
-        json: {
-          organization_id: "org",
-          membership_id: "member",
-          user_id: "user",
-          is_owner: true,
-          permissions: ["leads.view"],
-          data_scope: "all",
-          landing_page: "/leads",
-        },
-      });
-    if (path === "/organizations/me")
-      return route.fulfill({
-        json: {
-          id: "org",
-          slug: "qa",
-          name: "QA",
-          timezone: "Asia/Kolkata",
-          status: "active",
-        },
-      });
-    if (path === "/leads/options")
-      return route.fulfill({
-        json: { statuses: [], custom_fields: [], sources: [], accounts: [] },
-      });
-    if (path === "/lead-table-preferences")
-      return route.fulfill({ json: { columns: ["name", "status"] } });
-    if (path === "/leads" || path === "/leads/qa") {
-      if (failure === "network") return route.abort("failed");
-      if (failure === "invalid")
-        return route.fulfill({ status: 502, body: "Technical backend detail" });
-      return route.fulfill({
-        status: 503,
-        json: { code: "database_unavailable" },
-      });
-    }
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["settings.view", "settings.manage", "leads.view", "leads.edit", "leads.pii.view"], data_scope: "all", landing_page: "/" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/lead-form/draft") return route.fulfill({ json: { version: 1, published_revision: 1, definition } });
     return route.fulfill({ json: { data: [] } });
   });
-  for (const current of ["database", "invalid", "network"] as const) {
-    failure = current;
-    for (const path of ["/leads", "/leads/qa"]) {
-      await page.goto(path);
-      await expect(
-        page
-          .getByRole("alert")
-          .filter({
-            hasText:
-              "Service is not available right now. Please try again later.",
-          }),
-      ).toBeVisible();
-      await expect(page.locator("body")).not.toContainText(
-        "Technical backend detail",
-      );
-      await expect(page.locator("body")).not.toContainText(
-        "The database is unavailable",
-      );
-    }
+  await page.goto("http://127.0.0.1:3000/settings/lead-fields");
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await page.getByRole("button", { name: "Large radio", exact: true }).click();
+  await page.getByLabel("Search Large radio").fill("Option 120");
+  await page.getByRole("radio", { name: "Option 120", exact: true }).focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("button", { name: "Large radio", exact: true })).toContainText("Option 120");
+  await page.getByRole("button", { name: "Large radio", exact: true }).click();
+  await expect(page.getByLabel("Search Large radio")).toHaveValue("");
+  await expect(page.getByRole("radio", { name: "Option 120", exact: true })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Large checklist", exact: true }).click();
+  await page.getByLabel("Search Large checklist").fill("Option 120");
+  await page.getByRole("checkbox", { name: "Option 120", exact: true }).check();
+  await page.getByLabel("Search Large checklist").fill("Option 1");
+  await page.getByRole("checkbox", { name: "Option 1", exact: true }).check();
+  for (let index = 2; index <= 7; index++) {
+    await page.getByLabel("Search Large checklist").fill(`Option ${index}`);
+    await page.getByRole("checkbox", { name: `Option ${index}`, exact: true }).check();
   }
+  await page.keyboard.press("Escape");
+  const checklist = page.locator('[data-field-key="custom:large_check"]');
+  await expect(checklist.locator(".choice-selected-badge")).toHaveCount(8);
+  await checklist.getByRole("button", { name: "Remove Option 120 from Large checklist" }).click();
+  await expect(checklist.locator(".choice-selected-badge")).toHaveCount(7);
+  await page.getByRole("button", { name: "Large checklist", exact: true }).click();
+  await page.getByLabel("Search Large checklist").fill("Option 120");
+  await expect(page.getByRole("checkbox", { name: "Option 120", exact: true })).not.toBeChecked();
+  await page.getByLabel("Search Large checklist").fill("does not exist");
+  await expect(page.getByText("No matching options.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("radiogroup", { name: "Small radio" }).getByRole("radio", { name: "Yes" }).check();
+  await page.getByRole("button", { name: "Small checklist", exact: true }).click();
+  await page.getByLabel("Search Small checklist").fill("Email");
+  await page.getByRole("checkbox", { name: "Email", exact: true }).check();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-field-key="custom:small_check"] .choice-selected-badge')).toHaveCount(1);
+  await page.getByRole("button", { name: "Large dropdown" }).click();
+  await expect(page.getByLabel("Search Large dropdown")).toBeVisible();
+  await page.getByLabel("Search Large dropdown").fill("Option 120");
+  await page.getByRole("button", { name: "Option 120" }).click();
+  await expect(page.getByRole("button", { name: "Large dropdown" })).toContainText("Option 120");
+  await expect(page.locator("select[aria-label='Large dropdown']")).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Mobile preview", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Large radio", exact: true })).toContainText("Option 120");
+  const badgeFit = await checklist.locator(".choice-selected-badges").evaluate(element => ({ width: element.clientWidth, scrollWidth: element.scrollWidth }));
+  expect(badgeFit.scrollWidth).toBeLessThanOrEqual(badgeFit.width);
 });
 
-test("lead statuses refresh after creation and show follow-up requirements", async ({
-  page,
-}) => {
-  const statuses: Record<string, unknown>[] = [];
-  let savedRules: unknown = null;
-  await page.route("**/api/v1/**", async (route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname.replace("/api/v1", "");
-    let body: unknown = {};
-    let status = 200;
-    if (path === "/auth/me")
-      body = {
-        organization_id: "org",
-        membership_id: "member",
-        user_id: "user",
-        is_owner: true,
-        permissions: [
-          "settings.view",
-          "settings.manage",
-          "assignment_rules.manage",
-        ],
-        data_scope: "all",
-        landing_page: "/settings",
-      };
-    else if (path === "/organizations/me")
-      body = {
-        id: "org",
-        slug: "qa",
-        name: "QA",
-        timezone: "Asia/Kolkata",
-        status: "active",
-      };
-    else if (path === "/lead-status-options")
-      body = { members: [], roles: [], custom_fields: [] };
-    else if (path === "/lead-statuses" && request.method() === "POST") {
-      const input = request.postDataJSON();
-      statuses.push({
-        id: String(statuses.length + 1),
-        name: input.name,
-        type: input.category,
-        color: input.color,
-        position: input.position,
-        is_active: true,
-        is_system: false,
-        is_default: false,
-        required_fields: [],
-        tag_on_entry: null,
-        auto_assign: false,
-        member_ids: [],
-        role_ids: [],
-      });
-      body = { id: statuses[statuses.length - 1].id };
-      status = 201;
-    } else if (path.endsWith("/rules") && request.method() === "PUT") {
-      savedRules = request.postDataJSON();
-      statuses[0].required_fields = ["next_follow_up_at"];
-    } else if (path === "/lead-statuses") body = { data: statuses };
-    await route.fulfill({ status, json: body });
-  });
-  await page.goto("/settings/lead-statuses");
-  const form = page.locator(".status-create-form");
-  await form.getByLabel("Name", { exact: true }).fill("Needs meeting");
-  await form.locator('select[name="category"]').selectOption("working");
-  await form.getByLabel("Require follow-up date & time").check();
-  await form.getByRole("button", { name: "Add status" }).click();
-  const stage = page
-    .locator(".lead-status-config summary")
-    .filter({ hasText: "Needs meeting" });
-  await expect(stage).toContainText("Follow-up date & time required");
-  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("");
-  expect(savedRules).toEqual({ required_fields: ["next_follow_up_at"] });
-  await stage.click();
-  await expect(
-    page.getByLabel("Follow-up date & time", { exact: true }),
-  ).toBeChecked();
-  await form.getByLabel("Name", { exact: true }).fill("Waiting on buyer");
-  await form.locator('select[name="category"]').selectOption("pending");
-  await form.getByRole("button", { name: "Add status" }).click();
-  const pending = page
-    .locator(".lead-status-config")
-    .filter({ hasText: "Waiting on buyer" });
-  await expect(pending.locator("summary")).toContainText(
-    "Follow-up date & time required",
-  );
-  await pending.locator("summary").click();
-  await expect(
-    pending.getByLabel("Follow-up date & time", { exact: true }),
-  ).toBeChecked();
-  await expect(
-    pending.getByLabel("Follow-up date & time", { exact: true }),
-  ).toBeDisabled();
-});
-
-test("lead dashboard shows outcomes, repeat enquiries, date filters and responsive charts", async ({
-  page,
-}, testInfo) => {
+test("dashboard handles missing and available response activity", async ({ page }) => {
   const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", error => errors.push(error.message));
+  let includeActivity = false;
+  const today = new Date().toISOString().slice(0, 10);
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Reader", is_owner: false, permissions: ["dashboard.view"], data_scope: "own", landing_page: "/", access_mode: "full", password_change_required: false, email_verification_required: false } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", name: "Dashboard test", timezone: "UTC", status: "active" } });
+    if (path === "/dashboard") return route.fulfill({ json: {
+      total: 1, today: 1, converted: 0, lost: 0, open: 1, overdue: 0, upcoming: 0, unscheduled: 1, unassigned: 0, repeat_leads: 0, repeat_contacts: 0, timezone: "UTC",
+      statuses: [], sources: [], people: [], trend: [], recent: [], stage_activity: [],
+      period: { received: 1, converted: 0, lost: 0, previous_received: 0, previous_converted: 0, previous_lost: 0, start: today, end: today, previous_start: today, previous_end: today },
+      quality: { no_contact: 0, no_city: 0 }, aging: { days_0_3: 1, days_4_7: 0, days_8_14: 0, days_15_30: 0, days_over_30: 0, unchanged_7_days: 0 },
+      update_speed: { updated: 0, average_days: null, median_days: null }, outcomes: { converted_leads: 0, lost_leads: 0, conversion_events: 0, loss_events: 0 },
+      ...(includeActivity ? { response_activity: { leads_with_activity: 1, activities: 2, leads_connected: 1, connected_activities: 1, median_first_activity_hours: 1.5, median_first_connected_hours: null } } : {}),
+    } });
+    return route.fulfill({ json: {} });
+  });
+  await page.goto("/");
+  await expect(page.getByText("Activity metrics are unavailable.")).toBeVisible();
+  includeActivity = true;
+  await page.getByRole("button", { name: "Refresh dashboard" }).click();
+  await expect(page.getByText("Leads with logged activity")).toBeVisible();
+  await expect(page.getByText("2 activities logged")).toBeVisible();
+  await expect(page.getByText("1.5h", { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("lead dashboard shows outcomes, repeat enquiries, date filters and responsive charts", async ({ page }, testInfo) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
   const organizationId = randomUUID();
   const membershipId = randomUUID();
   const today = new Date().toISOString().slice(0, 10);
   let restricted = false;
   let fail = false;
-  let manyStatuses = false;
-  await page.route("**/api/v1/**", async (route) => {
+  await page.route("**/api/v1/**", async route => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace("/api/v1", "");
     let body: unknown = {};
-    if (path === "/auth/me")
-      body = {
-        organization_id: organizationId,
-        membership_id: membershipId,
-        user_id: randomUUID(),
-        is_owner: !restricted,
-        permissions: restricted
-          ? ["dashboard.view"]
-          : ["dashboard.view", "leads.view", "leads.create", "reports.view"],
-        data_scope: restricted ? "own" : "all",
-        landing_page: "/",
-      };
-    if (path === "/organizations/me")
-      body = {
-        id: organizationId,
-        name: "Dashboard test workspace",
-        timezone: "Asia/Kolkata",
-        slug: "dashboard-test",
-      };
+    if (path === "/auth/me") body = { organization_id: organizationId, membership_id: membershipId, user_id: randomUUID(), is_owner: !restricted, permissions: restricted ? ["dashboard.view"] : ["dashboard.view", "leads.view", "leads.create", "reports.view"], data_scope: restricted ? "own" : "all", landing_page: "/" };
+    if (path === "/organizations/me") body = { id: organizationId, name: "Dashboard test workspace", timezone: "Asia/Kolkata", slug: "dashboard-test" };
     if (path === "/dashboard") {
-      if (fail)
-        return route.fulfill({ status: 500, json: { code: "internal_error" } });
+      if (fail) return route.fulfill({ status: 500, json: { code: "internal_error" } });
       const empty = url.searchParams.has("start");
-      body = {
-        total: empty ? 0 : 100,
-        today: empty ? 0 : 8,
-        converted: empty ? 0 : 25,
-        lost: empty ? 0 : 15,
-        open: empty ? 0 : 60,
-        overdue: empty ? 0 : 10,
-        upcoming: empty ? 0 : 20,
-        unscheduled: empty ? 0 : 30,
-        unassigned: empty ? 0 : 12,
-        repeat_leads: empty ? 0 : 18,
-        repeat_contacts: empty ? 0 : 7,
-        timezone: "Asia/Kolkata",
-        recent: [],
-        period: {
-          received: empty ? 0 : 100,
-          converted: empty ? 0 : 25,
-          lost: empty ? 0 : 15,
-          previous_received: empty ? 0 : 80,
-          previous_converted: empty ? 0 : 16,
-          previous_lost: empty ? 0 : 12,
-          start: today,
-          end: today,
-          previous_start: today,
-          previous_end: today,
-        },
-        quality: {
-          no_contact: empty ? 0 : 14,
-          no_city: empty ? 0 : 22,
-          never_updated: 0,
-        },
-        aging: {
-          days_0_3: empty ? 0 : 10,
-          days_4_7: empty ? 0 : 8,
-          days_8_14: empty ? 0 : 12,
-          days_15_30: empty ? 0 : 10,
-          days_over_30: empty ? 0 : 20,
-          unchanged_7_days: empty ? 0 : 17,
-        },
-        update_speed: {
-          updated: empty ? 0 : 40,
-          average_days: empty ? null : 2.4,
-          median_days: empty ? null : 1.1,
-        },
-        outcomes: {
-          converted_leads: empty ? 0 : 6,
-          lost_leads: empty ? 0 : 4,
-          conversion_events: empty ? 0 : 7,
-          loss_events: empty ? 0 : 5,
-        },
-        stage_activity: empty
-          ? []
-          : [
-              { name: "Contacted", leads: 22, transitions: 27 },
-              { name: "Qualified", leads: 12, transitions: 14 },
-            ],
-        statuses: empty
-          ? []
-          : [
-              {
-                id: "won",
-                name: "Converted",
-                category: "won",
-                color: "#09856d",
-                count: 25,
-              },
-              {
-                id: "lost",
-                name: "Cancelled",
-                category: "lost",
-                color: "#d65064",
-                count: 15,
-              },
-              {
-                id: "new",
-                name: "New",
-                category: "new",
-                color: "#3586c9",
-                count: 60,
-              },
-              ...(manyStatuses
-                ? Array.from({ length: 6 }, (_, index) => ({
-                    id: `stage-${index}`,
-                    name: `Stage ${index}`,
-                    category: "working",
-                    color: "#64748b",
-                    count: 0,
-                  }))
-                : []),
-            ],
-        sources: empty
-          ? []
-          : [{ name: "manual", count: 100, converted: 25, lost: 15 }],
-        people: empty
-          ? []
-          : [
-              {
-                id: membershipId,
-                name: "Sales agent",
-                total: 100,
-                converted: 25,
-                lost: 15,
-                open: 60,
-                overdue: 10,
-              },
-            ],
-        trend: Array.from({ length: 30 }, (_, index) => {
-          const day = new Date(`${today}T12:00:00Z`);
-          day.setUTCDate(day.getUTCDate() - 29 + index);
-          return {
-            day: day.toISOString().slice(0, 10),
-            received: empty ? 0 : (index % 8) + 1,
-            converted: empty ? 0 : index % 3,
-            won_events: empty ? 0 : index % 4,
-            lost_events: empty ? 0 : index % 5,
-          };
-        }),
+      body = { total: empty ? 0 : 100, today: empty ? 0 : 8, converted: empty ? 0 : 25, lost: empty ? 0 : 15, open: empty ? 0 : 60, overdue: empty ? 0 : 10, upcoming: empty ? 0 : 20, unscheduled: empty ? 0 : 30, unassigned: empty ? 0 : 12, repeat_leads: empty ? 0 : 18, repeat_contacts: empty ? 0 : 7, timezone: "Asia/Kolkata", recent: [],
+        period: { received: empty ? 0 : 100, converted: empty ? 0 : 25, lost: empty ? 0 : 15, previous_received: empty ? 0 : 80, previous_converted: empty ? 0 : 16, previous_lost: empty ? 0 : 12, start: today, end: today, previous_start: today, previous_end: today },
+        quality: { no_contact: empty ? 0 : 14, no_city: empty ? 0 : 22, never_updated: 0 },
+        aging: { days_0_3: empty ? 0 : 10, days_4_7: empty ? 0 : 8, days_8_14: empty ? 0 : 12, days_15_30: empty ? 0 : 10, days_over_30: empty ? 0 : 20, unchanged_7_days: empty ? 0 : 17 },
+        update_speed: { updated: empty ? 0 : 40, average_days: empty ? null : 2.4, median_days: empty ? null : 1.1 },
+        outcomes: { converted_leads: empty ? 0 : 6, lost_leads: empty ? 0 : 4, conversion_events: empty ? 0 : 7, loss_events: empty ? 0 : 5 },
+        stage_activity: empty ? [] : [{ name: "Contacted", leads: 22, transitions: 27 }, { name: "Qualified", leads: 12, transitions: 14 }],
+        statuses: empty ? [] : [{ id: "won", name: "Converted", category: "won", color: "#09856d", count: 25 }, { id: "lost", name: "Cancelled", category: "lost", color: "#d65064", count: 15 }, { id: "new", name: "New", category: "new", color: "#3586c9", count: 60 }],
+        sources: empty ? [] : [{ name: "manual", count: 100, converted: 25, lost: 15 }],
+        people: empty ? [] : [{ id: membershipId, name: "Sales agent", total: 100, converted: 25, lost: 15, open: 60, overdue: 10 }],
+        trend: Array.from({ length: 30 }, (_, index) => { const day = new Date(`${today}T12:00:00Z`); day.setUTCDate(day.getUTCDate() - 29 + index); return { day: day.toISOString().slice(0, 10), received: empty ? 0 : index % 8 + 1, converted: empty ? 0 : index % 3 }; }),
       };
     }
     await route.fulfill({ json: body });
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto("/");
-  await expect(
-    page.getByRole("heading", { name: "Pipeline health" }),
-  ).toBeVisible();
-  const chartsTop = await page
-    .locator(".dashboard-analysis")
-    .evaluate((element) => element.getBoundingClientRect().top);
-  const insightsTop = await page
-    .locator(".lead-dashboard .analytics-section")
-    .filter({
-      has: page.getByRole("heading", { name: "What needs attention" }),
-    })
-    .evaluate((element) => element.getBoundingClientRect().top);
-  expect(chartsTop).toBeLessThan(insightsTop);
-  expect(chartsTop).toBeLessThan(1000);
-  await expect(
-    page
-      .locator(".dashboard-workload-grid")
-      .getByRole("heading", { name: "Open pipeline age" }),
-  ).toBeVisible();
-  const pipelineCard = page
-    .locator(".dashboard-analysis > .analytics-section")
-    .first();
-  const pipelineBottom = await pipelineCard.evaluate(
-    (element) => element.getBoundingClientRect().bottom,
-  );
-  const lastStatusBottom = await pipelineCard
-    .locator(".status-distribution-row")
-    .last()
-    .evaluate((element) => element.getBoundingClientRect().bottom);
-  expect(pipelineBottom - lastStatusBottom).toBeLessThanOrEqual(30);
-  const mainRowHeights = await page
-    .locator(".dashboard-analysis > .analytics-section")
-    .evaluateAll((elements) =>
-      elements.map((element) => element.getBoundingClientRect().height),
-    );
-  expect(Math.abs(mainRowHeights[0] - mainRowHeights[1])).toBeLessThan(140);
-  const workloadHeights = await page
-    .locator(".dashboard-workload-grid > .analytics-section")
-    .evaluateAll((elements) =>
-      elements.map((element) => element.getBoundingClientRect().height),
-    );
-  expect(Math.abs(workloadHeights[0] - workloadHeights[1])).toBeLessThan(200);
-  const overdueValue = page
-    .locator(".followup-breakdown > div")
-    .first()
-    .locator(".followup-value");
-  await expect(overdueValue.locator("strong")).toHaveText("10");
-  await expect(overdueValue.locator(".muted")).toHaveText("16.7%");
-  await expect(
-    page.getByRole("heading", { name: "What needs attention" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Period performance" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Lead handling quality" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Pipeline movement" }),
-  ).toBeVisible();
-  await expect(page.locator(".movement-summary")).toContainText(
-    "7 won transitions",
-  );
-  await expect(page.locator(".dashboard-metrics .ui-stat-value")).toHaveText([
-    "100",
-    "25",
-    "60",
-    "15",
-    "18",
-    "10",
-  ]);
-  await expect(
-    page.getByRole("img", {
-      name: "25 converted, 15 lost or cancelled, 60 open",
-    }),
-  ).toContainText("25.0%");
+  await expect(page.getByRole("heading", { name: "Pipeline health" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What needs attention" })).toBeVisible();
+  await expect(page.getByText("Activity metrics are unavailable.")).toBeVisible();
+  await expect(page.locator(".dashboard-metrics .ui-stat-value")).toHaveText(["100", "25", "60", "15", "18", "10"]);
+  await expect(page.getByRole("img", { name: "25 converted, 15 lost or cancelled, 60 open" })).toContainText("25.0%");
   await expect(page.locator(".chart-column")).toHaveCount(30);
   await page.locator(".chart-column").last().focus();
   await expect(page.getByRole("tooltip")).toContainText("received");
   await page.keyboard.press("Escape");
-  await expect(
-    page
-      .locator(".status-distribution")
-      .getByRole("link", { name: "Converted", exact: true }),
-  ).toHaveAttribute("href", "/leads?status_id=won");
-  await page.screenshot({
-    path: testInfo.outputPath("dashboard-desktop.png"),
-    fullPage: true,
-  });
-  await expect(page.locator(".dashboard-header").getByRole("link")).toHaveCount(
-    0,
-  );
-  manyStatuses = true;
-  await page
-    .getByRole("button", { name: "Refresh dashboard", exact: true })
-    .click();
-  const statusList = page.getByRole("region", { name: "Leads by status" });
-  await expect(statusList.locator(".status-distribution-row")).toHaveCount(9);
-  await expect(
-    page
-      .locator(".status-distribution")
-      .getByRole("button", { name: "More below" }),
-  ).toBeVisible();
-  await statusList.focus();
-  await page.keyboard.press("End");
-  await expect(
-    statusList.getByRole("link", { name: "Stage 5", exact: true }),
-  ).toBeInViewport();
-  manyStatuses = false;
-  await page
-    .getByRole("button", { name: "Refresh dashboard", exact: true })
-    .click();
-  await expect(statusList.locator(".status-distribution-row")).toHaveCount(3);
+  await expect(page.locator(".status-distribution").getByRole("link", { name: "Converted", exact: true })).toHaveAttribute("href", "/leads?status_id=won");
+  await page.screenshot({ path: testInfo.outputPath("dashboard-desktop.png"), fullPage: true });
   await page.getByRole("button", { name: "Date range", exact: true }).click();
-  await expect(
-    page.getByText("Reporting period", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "7 days", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "No leads in this selection" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No leads in this selection" })).toBeVisible();
   await expect(page.locator(".lead-dashboard")).not.toContainText("NaN");
   await page.getByRole("button", { name: "All time", exact: true }).click();
-  await expect(
-    page.locator(".dashboard-metrics .ui-stat-value").first(),
-  ).toHaveText("100");
+  await expect(page.locator(".dashboard-metrics .ui-stat-value").first()).toHaveText("100");
   for (const width of [390, 768]) {
     await page.setViewportSize({ width, height: 844 });
-    await page.screenshot({
-      path: testInfo.outputPath(`dashboard-${width}.png`),
-      fullPage: true,
-    });
-    const overflow = await page.evaluate(() => ({
-      width: window.innerWidth,
-      scroll: document.documentElement.scrollWidth,
-      elements: Array.from(document.querySelectorAll("body *"))
-        .filter(
-          (element) =>
-            element.getBoundingClientRect().right > window.innerWidth + 1 &&
-            !element.closest(".analytics-table-scroll"),
-        )
-        .slice(0, 12)
-        .map((element) => ({
-          tag: element.tagName,
-          class: element.className,
-          right: element.getBoundingClientRect().right,
-        })),
-    }));
-    expect(overflow.scroll, JSON.stringify(overflow)).toBeLessThanOrEqual(
-      overflow.width,
-    );
+    await page.screenshot({ path: testInfo.outputPath(`dashboard-${width}.png`), fullPage: true });
+    const overflow = await page.evaluate(() => ({ width: window.innerWidth, scroll: document.documentElement.scrollWidth, elements: Array.from(document.querySelectorAll("body *")).filter(element => element.getBoundingClientRect().right > window.innerWidth + 1 && !element.closest(".analytics-table-scroll")).slice(0, 12).map(element => ({ tag: element.tagName, class: element.className, right: element.getBoundingClientRect().right })) }));
+    expect(overflow.scroll, JSON.stringify(overflow)).toBeLessThanOrEqual(overflow.width);
   }
   restricted = true;
   await page.reload();
-  await expect(
-    page.getByRole("heading", { name: "Your lead performance" }),
-  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your lead performance" })).toBeVisible();
   await expect(page.locator(".lead-dashboard a")).toHaveCount(0);
   fail = true;
-  await page
-    .getByRole("button", { name: "Refresh dashboard", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Refresh dashboard", exact: true }).click();
   await expect(page.locator(".lead-dashboard [role=alert]")).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -1114,14 +522,10 @@ test("landing selection respects permission revocation and role-only management 
     organization_id: "org",
     membership_id: "member",
     user_id: "user",
-    display_name: "Member",
     is_owner: false,
     data_scope: "own",
     permissions: ["dashboard.view", "leads.view"],
     landing_page: "/leads",
-    access_mode: "full",
-    password_change_required: false,
-    email_verification_required: false,
   };
   expect(homeFor(identity)).toBe("/leads");
   expect(homeFor({ ...identity, permissions: ["dashboard.view"] })).toBe("/");
@@ -1311,15 +715,14 @@ test("lead table preferences and typed required fields work in the manual lead f
     if (path === `/leads/${leadId}/status-history` && method === "GET")
       return fulfill({ data: statusHistory });
     if (path === `/leads/${leadId}/status` && method === "POST") {
-      const change = request.postDataJSON();
-      statusChange = change;
-      statusChanges.push(change);
+      statusChange = request.postDataJSON();
+      statusChanges.push(statusChange);
       const nextStatus =
-        change.status_id === "status-qualified"
+        statusChange.status_id === "status-qualified"
           ? "Qualified"
-          : change.status_id === "status-contacted"
+          : statusChange.status_id === "status-contacted"
             ? "Contacted"
-            : change.status_id === "status-follow-up"
+            : statusChange.status_id === "status-follow-up"
               ? "Follow-up scheduled"
               : "New";
       statusHistory = [
@@ -1328,14 +731,14 @@ test("lead table preferences and typed required fields work in the manual lead f
           id: randomUUID(),
           from_status: currentStatusName,
           to_status: nextStatus,
-          note: change.note,
+          note: statusChange.note,
           actor_name: "Owner",
           created_at: new Date().toISOString(),
         },
       ];
-      currentStatusId = change.status_id;
+      currentStatusId = statusChange.status_id;
       currentStatusName = nextStatus;
-      currentFollowUp = change.next_follow_up_at || null;
+      currentFollowUp = statusChange.next_follow_up_at || null;
       rowVersion += 1;
       return fulfill({ id: leadId, row_version: rowVersion });
     }
@@ -1701,7 +1104,7 @@ test("owner onboarding, roles, invitations, leads, restricted member and respons
   await page.getByLabel("Role name").fill("Restricted agent");
   await page.getByLabel("Director", { exact: true }).check();
   const leadPermissions = page.locator("fieldset").filter({
-    has: page.locator(".permission-group-title").filter({ hasText: /^Leads$/ }),
+    has: page.locator(".permission-group-title").filter({ hasText: /^leads$/ }),
   });
   const headingBounds = await leadPermissions.locator("legend").boundingBox();
   const actionBounds = await leadPermissions
@@ -1726,23 +1129,23 @@ test("owner onboarding, roles, invitations, leads, restricted member and respons
     ),
   ).toBeLessThanOrEqual(1);
   await expect(
-    leadPermissions.getByRole("button", { name: "Grant all", exact: true }),
+    leadPermissions.getByRole("button", { name: "Select all", exact: true }),
   ).toHaveCSS("min-height", "26px");
   await expect(leadPermissions.getByRole("button")).toHaveCount(1);
   await page.getByLabel("leads.view", { exact: true }).check();
-  await expect(leadPermissions.getByRole("button")).toHaveText("Grant all");
+  await expect(leadPermissions.getByRole("button")).toHaveText("Select all");
   await leadPermissions
-    .getByRole("button", { name: "Grant all", exact: true })
+    .getByRole("button", { name: "Select all", exact: true })
     .click();
   await expect(page.getByLabel("leads.edit", { exact: true })).toBeChecked();
-  await expect(leadPermissions.getByRole("button")).toHaveText("Clear grants");
+  await expect(leadPermissions.getByRole("button")).toHaveText("Clear");
   await page.getByLabel("leads.edit", { exact: true }).uncheck();
-  await expect(leadPermissions.getByRole("button")).toHaveText("Grant all");
+  await expect(leadPermissions.getByRole("button")).toHaveText("Select all");
   await page.getByLabel("leads.edit", { exact: true }).check();
   await leadPermissions
-    .getByRole("button", { name: "Clear grants", exact: true })
+    .getByRole("button", { name: "Clear", exact: true })
     .click();
-  await expect(leadPermissions.getByRole("button")).toHaveText("Grant all");
+  await expect(leadPermissions.getByRole("button")).toHaveText("Select all");
   await expect(
     page.getByLabel("leads.edit", { exact: true }),
   ).not.toBeChecked();

@@ -44,7 +44,9 @@ function UserManagement() {
   </>;
 }
 function Users() {
-  const list = usePaged<Member>("/memberships");
+  const [showDeactivated, setShowDeactivated] = useState(false);
+  const [showDeleted, setShowDeleted] = useState(false);
+  const list = usePaged<Member>(`/memberships?include_disabled=${showDeactivated}&include_deleted=${showDeleted}`);
   const roleList = useResource<{ data: Role[] }>("/roles");
   const roleById = new Map((roleList.data?.data || []).map(role => [role.id, role]));
   const memberRoles = (member: Member) => member.role_ids.flatMap(id => roleById.get(id) ?? []);
@@ -55,7 +57,7 @@ function Users() {
   const [deleting, setDeleting] = useState<Member | null>(null);
   const [busy, setBusy] = useState(false);
   const notify = useNotify();
-  async function deactivate() {
+  async function deleteUser() {
     if (!deleting) return;
     setBusy(true);
     try {
@@ -67,10 +69,12 @@ function Users() {
   }
   return <><div className="page-header"><div><h2>Users</h2><p className="muted">Invite colleagues, assign roles and select their landing pages.</p></div>{can("users.manage") && <button className="btn btn-primary" onClick={() => { setInviting(true); setEditing(null); }}>+ Invite user</button>}</div>
     <ErrorNotice error={list.error} />
-    {deleting && <ConfirmDialog title={`Delete ${deleting.display_name}?`} message="They lose workspace access and their sessions end. Their leads, team membership, role grants and history are kept, and you can reactivate them later through Edit access." confirmLabel="Delete user" busy={busy} onCancel={() => setDeleting(null)} onConfirm={() => void deactivate()} />}
+    {deleting && <ConfirmDialog title={`Delete ${deleting.display_name}?`} message="Their workspace access and sessions will end. Their user record, leads and history will be retained for administrators. This action cannot be undone." confirmLabel="Delete user" tone="danger" busy={busy} onCancel={() => setDeleting(null)} onConfirm={() => void deleteUser()} />}
     {inviting && <InviteEditor onClose={() => { setInviting(false); list.reload(); }} onCreated={identity?.is_owner ? memberId => { setInviting(false); setInvitationMember(memberId); list.reload(); } : undefined} />}
     {identity?.is_owner && invitationMember && <InvitationTokenDialog key={invitationMember} memberId={invitationMember} onClose={() => { setInvitationMember(null); list.reload(); }} />}
     {editing && <MemberAccessDialog key={editing.id} member={editing} onClose={() => { setEditing(null); list.reload(); }} />}
+    <label className="check-row"><input type="checkbox" checked={showDeactivated} onChange={event => setShowDeactivated(event.target.checked)} />Show deactivated users</label>
+    {can("users.manage") && <label className="check-row"><input type="checkbox" checked={showDeleted} onChange={event => setShowDeleted(event.target.checked)} />Show deleted users</label>}
     <DataTable data={list.data?.data} rowKey={member => member.id} list={list}
       columns={[
         { id: "name", meta: { width: "200px" }, header: "Name", accessorFn: member => member.display_name, enableSorting: true, cell: ({ row }) => <strong className="user-name-cell">{row.original.display_name}</strong> },
@@ -86,8 +90,8 @@ function Users() {
           const canManage = can("users.manage") && (!member.is_owner || identity?.is_owner);
           return <div className="actions user-row-actions">
             {identity?.is_owner && invited && <IconButton variant="outline" label="View invitation token" onClick={() => setInvitationMember(member.id)}><Icon name="external" /></IconButton>}
-            {canManage && !invited && <IconButton variant="outline" label="Edit access" onClick={() => { setEditing(member); setInviting(false); setDeleting(null); }}><Icon name="edit" /></IconButton>}
-            {canManage && member.status !== "disabled" && member.id !== identity?.membership_id && <IconButton variant="destructive" label="Delete user" onClick={() => setDeleting(member)}><Icon name="trash" /></IconButton>}
+            {canManage && !invited && member.status !== "deleted" && <IconButton variant="outline" label="Edit access" onClick={() => { setEditing(member); setInviting(false); setDeleting(null); }}><Icon name="edit" /></IconButton>}
+            {canManage && member.status !== "deleted" && member.id !== identity?.membership_id && <IconButton variant="destructive" label="Delete user" onClick={() => setDeleting(member)}><Icon name="trash" /></IconButton>}
           </div>;
         } },
       ] satisfies ColumnDef<Member, unknown>[]} />

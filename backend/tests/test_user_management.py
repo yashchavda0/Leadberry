@@ -748,6 +748,31 @@ def test_lead_can_be_assigned_to_user_and_team_with_version_check(owner):
     assert stale.status_code == 409, stale.text
     assert stale.json()["code"] == "lead_version_conflict"
 
+    for field, code in (("assigned_membership_id", "invalid_assignee"), ("team_id", "invalid_team")):
+        invalid = owner.put(
+            f"/api/v1/leads/{lead.json()['id']}/assignment",
+            json={
+                "assigned_membership_id": identity["membership_id"],
+                "team_id": team.json()["id"],
+                "row_version": updated["row_version"],
+                field: str(uuid4()),
+            },
+        )
+        assert invalid.status_code == 422, invalid.text
+        assert invalid.json()["code"] == code
+
+    archived = owner.post(
+        f"/api/v1/leads/{lead.json()['id']}/archive",
+        json={"row_version": updated["row_version"]},
+    )
+    assert archived.status_code == 200, archived.text
+    blocked = owner.put(
+        f"/api/v1/leads/{lead.json()['id']}/assignment",
+        json={"assigned_membership_id": None, "team_id": None, "row_version": archived.json()["row_version"]},
+    )
+    assert blocked.status_code == 409, blocked.text
+    assert blocked.json()["code"] == "lead_archived"
+
 
 def test_new_status_can_set_follow_up_date_requirement(owner):
     for category, required in (("pending", True), ("working", False)):
@@ -924,6 +949,96 @@ def test_hierarchy_levels_reparenting_cycles_and_tenant_boundary(owner):
     assert owner.get("/api/v1/health/ready").status_code == 200
 
 
+def test_lead_visibility_assignment_team_and_individual_grants(owner):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from pypdf import PdfReader
+    from sqlalchemy import text
+
+    async def verify_email(user_id):
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": user_id},
+            )
+
+    owner.portal.call(verify_email, owner.get("/api/v1/auth/me").json()["user_id"])
+    role = create_role(owner, "Scoped lead reader", permissions=["leads.view", "leads.export", "users.view"])
+    invite = owner.post("/api/v1/invitations", json={
+        "display_name": "Scoped agent", "email": f"{uuid4()}@example.com",
+        "role_ids": [role], "landing_page": "/leads",
+    })
+    assert invite.status_code == 201, invite.text
+    member = invite.json()["membership_id"]
+    options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    with TestClient(create_app(owner.app.state.configuration), backend_options=options) as agent:
+        accepted = agent.post("/api/v1/auth/accept-invite", json={
+            "invitation_token": invite.json()["invitation_token"], "password": f"test-password-{uuid4()}",
+        })
+        assert accepted.status_code == 200, accepted.text
+        agent.headers["X-CSRF-Token"] = agent.cookies["crm_csrf"]
+        owner.portal.call(verify_email, agent.get("/api/v1/auth/me").json()["user_id"])
+        empty_leads = agent.get("/api/v1/leads?limit=25")
+        assert empty_leads.status_code == 200, empty_leads.text
+        assert empty_leads.json()["data"] == []
+        team_response = owner.post("/api/v1/teams", json={"name": "Scoped team", "membership_ids": [member]})
+        assert team_response.status_code == 201, team_response.text
+        team = team_response.json()["id"]
+        own = owner.post("/api/v1/leads", json={"name": "Own", "email": "private@example.com", "assigned_membership_id": member}).json()["id"]
+        unassigned = owner.post("/api/v1/leads", json={"name": "Unassigned", "assigned_membership_id": None}).json()["id"]
+        team_lead = owner.post("/api/v1/leads", json={"name": "Team lead", "assigned_membership_id": None, "team_id": team}).json()["id"]
+        shared = owner.post("/api/v1/leads", json={"name": "Shared", "assigned_membership_id": None}).json()["id"]
+        assert agent.get(f"/api/v1/leads/{own}").status_code == 200
+        for format in ("pdf", "xlsx"):
+            exported = agent.get(f"/api/v1/leads/{own}/export?format={format}")
+            assert exported.status_code == 200, exported.text
+            assert "no-store" in exported.headers["cache-control"]
+            assert f"lead-{own}.{format}" in exported.headers["content-disposition"]
+            if format == "pdf":
+                assert exported.headers["content-type"] == "application/pdf"
+                content = " ".join(page.extract_text() for page in PdfReader(BytesIO(exported.content)).pages)
+            else:
+                assert exported.headers["content-type"].startswith("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                content = str(list(load_workbook(BytesIO(exported.content)).active.values))
+            assert "Own" in content
+            assert "private@example.com" not in content
+            assert agent.get(f"/api/v1/leads/{unassigned}/export?format={format}").status_code == 404
+        owner_pdf = owner.get(f"/api/v1/leads/{own}/export?format=pdf")
+        assert owner_pdf.status_code == 200, owner_pdf.text
+        assert "private@example.com" in " ".join(page.extract_text() for page in PdfReader(BytesIO(owner_pdf.content)).pages)
+        assert agent.get(f"/api/v1/leads/{own}/export?format=csv").status_code == 422
+        revoked = owner.put(f"/api/v1/memberships/{member}", json={"status": "active", "role_ids": [role], "permission_overrides": {"leads.export": False}, "landing_page": "/leads"})
+        assert revoked.status_code == 200, revoked.text
+        assert agent.get(f"/api/v1/leads/{own}/export?format=pdf").status_code == 403
+        assert agent.get(f"/api/v1/leads/{own}/export?format=xlsx").status_code == 403
+        restored = owner.put(f"/api/v1/memberships/{member}", json={"status": "active", "role_ids": [role], "landing_page": "/leads"})
+        assert restored.status_code == 200, restored.text
+        for lead in (unassigned, team_lead, shared):
+            assert agent.get(f"/api/v1/leads/{lead}").status_code == 404
+        assert agent.put(f"/api/v1/leads/{shared}/access/{member}").status_code == 403
+        assert owner.put(f"/api/v1/leads/{shared}/access/{member}").status_code == 200
+        assert agent.get(f"/api/v1/leads/{shared}").status_code == 200
+        assert agent.put(f"/api/v1/leads/{shared}", json={"name": "Modified", "row_version": 1}).status_code == 403
+        assert owner.delete(f"/api/v1/leads/{shared}/access/{member}").status_code == 200
+        assert agent.get(f"/api/v1/leads/{shared}").status_code == 404
+        assert agent.get("/api/v1/memberships?include_deleted=true").status_code == 403
+        updated = owner.put(f"/api/v1/memberships/{member}", json={"status": "active", "role_ids": [role], "visibility_override": "team", "landing_page": "/leads"})
+        assert updated.status_code == 200, updated.text
+        assert agent.get(f"/api/v1/leads/{team_lead}").status_code == 200
+        assert agent.get(f"/api/v1/leads/{unassigned}").status_code == 404
+        deleted = owner.delete(f"/api/v1/memberships/{member}")
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["status"] == "deleted"
+        assert agent.get("/api/v1/auth/me").status_code == 401
+        assert member not in {row["id"] for row in owner.get("/api/v1/memberships?include_disabled=false").json()["data"]}
+        assert member not in {row["id"] for row in owner.get("/api/v1/memberships?include_disabled=true").json()["data"]}
+        retained = {row["id"]: row for row in owner.get("/api/v1/memberships?include_deleted=true").json()["data"]}
+        assert retained[member]["status"] == "deleted"
+        assert retained[member]["role_ids"] == [role]
+        assert owner.get(f"/api/v1/leads/{own}").json()["assigned_membership_id"] == member
+        assert owner.put(f"/api/v1/memberships/{member}", json={"status": "active"}).status_code == 409
+
+
 def test_landing_page_invite_membership_overrides_and_owner(owner):
     role = create_role(owner, "Agent", permissions=["leads.view"])
     body = {
@@ -1000,7 +1115,7 @@ def test_landing_page_invite_membership_overrides_and_owner(owner):
             json={"name": "Preserved lead", "assigned_membership_id": member},
         ).json()["id"]
         assert owner.delete(f"/api/v1/memberships/{uuid4()}").status_code == 404
-        assert owner.delete(f"/api/v1/memberships/{member}").status_code == 200
+        assert owner.put(f"/api/v1/memberships/{member}", json={**update, "status": "disabled"}).status_code == 200
         assert agent.get("/api/v1/auth/me").status_code == 401
         assert (
             owner.get(f"/api/v1/leads/{lead}").json()["assigned_membership_id"]
@@ -1659,6 +1774,50 @@ def test_lead_activity_notes_follow_contact_permission(owner):
             ).status_code
             == 403
         )
+
+
+def test_dashboard_response_activity_respects_visible_leads(owner):
+    from sqlalchemy import text
+
+    async def verify_email(user_id):
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"), {"user": user_id})
+
+    owner_identity = owner.get("/api/v1/auth/me").json()
+    owner.portal.call(verify_email, owner_identity["user_id"])
+    role = create_role(owner, "Activity dashboard reader", permissions=["dashboard.view"])
+    invite = owner.post("/api/v1/invitations", json={"display_name": "Reader", "email": f"{uuid4()}@example.com", "role_ids": [role]})
+    assert invite.status_code == 201, invite.text
+    member = invite.json()["membership_id"]
+    options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    with TestClient(create_app(owner.app.state.configuration), backend_options=options) as agent:
+        accepted = agent.post("/api/v1/auth/accept-invite", json={"invitation_token": invite.json()["invitation_token"], "password": f"test-password-{uuid4()}"})
+        assert accepted.status_code == 200, accepted.text
+        owner.portal.call(verify_email, agent.get("/api/v1/auth/me").json()["user_id"])
+        empty = agent.get("/api/v1/dashboard")
+        assert empty.status_code == 200, empty.text
+        assert empty.json()["response_activity"] == {
+            "activities": 0, "leads_with_activity": 0, "connected_activities": 0,
+            "leads_connected": 0, "median_first_activity_hours": None, "median_first_connected_hours": None,
+        }
+        visible = owner.post("/api/v1/leads", json={"name": "Visible", "assigned_membership_id": member})
+        hidden = owner.post("/api/v1/leads", json={"name": "Hidden", "assigned_membership_id": owner_identity["membership_id"]})
+        assert visible.status_code == hidden.status_code == 201
+        for lead_id, outcome in ((visible.json()["id"], "no_answer"), (visible.json()["id"], "connected"), (hidden.json()["id"], "connected")):
+            activity = owner.post(f"/api/v1/leads/{lead_id}/activities", json={"activity_type": "call", "outcome": outcome, "note": ""})
+            assert activity.status_code == 201, activity.text
+        response = agent.get("/api/v1/dashboard")
+        assert response.status_code == 200, response.text
+        activity = response.json()["response_activity"]
+        assert activity["activities"] == 2
+        assert activity["leads_with_activity"] == 1
+        assert activity["connected_activities"] == activity["leads_connected"] == 1
+        assert activity["median_first_activity_hours"] is not None
+        assert activity["median_first_connected_hours"] is not None
+        old_period = agent.get("/api/v1/dashboard?start=2000-01-01&end=2000-01-31")
+        assert old_period.status_code == 200, old_period.text
+        assert old_period.json()["response_activity"]["activities"] == 0
+        assert old_period.json()["response_activity"]["median_first_activity_hours"] is None
 
 
 def test_dashboard_analytics_outcomes_dates_repeats_and_visibility(owner):

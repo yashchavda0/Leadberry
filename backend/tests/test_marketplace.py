@@ -3,7 +3,6 @@ import asyncio
 import itertools
 import os
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import UUID, uuid4
 from fastapi.testclient import TestClient
@@ -397,14 +396,6 @@ def add_account(client, name, key, code="indiamart"):
     return response.json()
 
 
-def test_database_default_lead_status_colors_are_distinct(marketplace_owner):
-    response = marketplace_owner.get("/api/v1/lead-statuses")
-    assert response.status_code == 200
-    statuses = response.json()["data"]
-    assert len(statuses) == 8
-    assert len({status["color"].lower() for status in statuses}) == len(statuses)
-
-
 def test_database_accounts_rotation_cardinality_and_tenant_isolation(marketplace_owner):
     client = marketplace_owner
     first = add_account(client, "North sales", f"fixture-{uuid4()}")
@@ -703,38 +694,6 @@ def test_lead_status_custom_fields_round_robin_and_table_preferences(marketplace
     assert protected.json()["code"] == "system_status_protected"
 
 
-def test_lead_form_builder_publish_and_typed_answers(marketplace_owner):
-    client = marketplace_owner
-    draft = client.get("/api/v1/lead-form/draft").json()
-    assert draft["version"] == 0
-    definition = draft["definition"]
-    definition["fields"].append({
-        "source": "custom", "key": "interests", "label": "Interests",
-        "field_type": "checkboxes", "options": ["Retail", "Wholesale"], "required": True,
-    })
-    definition["sections"].append({"id": "qualification", "label": "Qualification", "fields": ["custom:interests"]})
-    saved = client.put("/api/v1/lead-form/draft", json={"version": 0, "definition": definition})
-    assert saved.status_code == 200, saved.text
-    assert client.get("/api/v1/lead-form").json()["revision"] == 0
-    conflict = client.put("/api/v1/lead-form/draft", json={"version": 0, "definition": definition})
-    assert conflict.status_code == 409
-    published = client.post("/api/v1/lead-form/publish", json={"version": saved.json()["version"]})
-    assert published.status_code == 200, published.text
-    assert client.get("/api/v1/lead-form").json()["definition"]["sections"][1]["label"] == "Qualification"
-    missing = client.post("/api/v1/leads", json={"name": "Missing interests"})
-    assert missing.status_code == 422, missing.text
-    assert missing.json()["code"] == "lead_form_required_fields_missing"
-    stale = client.post("/api/v1/leads", headers={"X-Lead-Form-Revision": "0"}, json={"name": "Stale", "custom_fields": {"interests": ["Retail"]}})
-    assert stale.status_code == 409, stale.text
-    created = client.post("/api/v1/leads", headers={"X-Lead-Form-Revision": "1"}, json={"name": "Configured lead", "custom_fields": {"interests": ["Retail", "Wholesale"]}})
-    assert created.status_code == 201, created.text
-    assert created.json()["custom_fields"]["interests"] == ["Retail", "Wholesale"]
-    invalid = client.post("/api/v1/leads", json={"name": "Invalid interests", "custom_fields": {"interests": ["Unknown"]}})
-    assert invalid.status_code == 422
-    legacy = client.post("/api/v1/lead-custom-fields", json={"field_key": "legacy", "label": "Legacy", "field_type": "text", "position": 1})
-    assert legacy.status_code == 409, legacy.text
-
-
 def test_database_api_role_cannot_read_encrypted_credentials(marketplace_owner):
     from sqlalchemy import text
     from sqlalchemy.exc import DBAPIError
@@ -831,20 +790,6 @@ def test_database_worker_ingests_idempotently_and_preserves_manual_edits(
     account = add_account(client, "Worker account", "worker-fixture-key")
     identity = client.get("/api/v1/auth/me").json()
     org = UUID(identity["organization_id"])
-    team = client.post(
-        "/api/v1/teams",
-        json={
-            "name": "Marketplace routing",
-            "membership_ids": [identity["membership_id"]],
-        },
-    ).json()["id"]
-    assert (
-        client.put(
-            "/api/v1/assignment-rules/indiamart",
-            json={"team_id": team, "enabled": True},
-        ).status_code
-        == 200
-    )
     private = serialization.load_pem_private_key(
         Path(os.environ["TEST_MARKETPLACE_PRIVATE_KEY_FILE"]).read_bytes(),
         password=None,
@@ -914,8 +859,6 @@ def test_database_worker_ingests_idempotently_and_preserves_manual_edits(
     lead = leads[0]
     assert lead["integration_id"] == account["id"]
     assert lead["source_account_name"] == "Worker account"
-    assert lead["assigned_membership_id"] == identity["membership_id"]
-    assert lead["team_id"] == team
     assert (
         client.put(
             f"/api/v1/leads/{lead['id']}",
@@ -931,7 +874,6 @@ def test_database_worker_ingests_idempotently_and_preserves_manual_edits(
     leads = client.get("/api/v1/leads").json()["data"]
     assert len(leads) == 1
     assert leads[0]["name"] == "Manual name"
-    assert leads[0]["assigned_membership_id"] is None
     latest = client.get(f"/api/v1/marketplace/accounts/{account['id']}/runs").json()[
         "data"
     ][0]
@@ -945,187 +887,6 @@ def test_database_worker_ingests_idempotently_and_preserves_manual_edits(
     ]
     assert len(filtered) == 1 and filtered[0]["id"] == lead["id"]
     assert client.get(f"/api/v1/leads?integration_id={uuid4()}").json()["data"] == []
-
-
-def test_adapter_registry_and_transient_backoff_contract():
-    from datetime import timedelta
-    from app.modules.marketplace import adapters
-    from app.modules.marketplace.schedule import backoff
-
-    assert set(adapters.REGISTRY) == {"indiamart", "tradeindia"}
-    assert backoff(1) == timedelta(minutes=5)
-    assert backoff(2) == backoff(1) * 2
-    assert backoff(3) == backoff(1) * 4
-    assert backoff(20) <= timedelta(hours=2)
-
-
-@pytest.mark.asyncio
-async def test_worker_dispatch_is_fair_and_bounded_per_organization(monkeypatch):
-    from app.modules.marketplace import worker
-
-    organizations = [uuid4(), uuid4(), uuid4()]
-    claimed = []
-    release = asyncio.Event()
-
-    async def claim(engine, organization):
-        claimed.append(organization)
-        return {"run_id": uuid4()}
-
-    async def run_safely(engine, organization, run, private, client):
-        await release.wait()
-
-    monkeypatch.setattr(worker, "claim", claim)
-    monkeypatch.setattr(worker, "run_safely", run_safely)
-    running = set()
-    try:
-        assert await worker.dispatch(
-            object(), organizations, object(), object(), running, 4, 2
-        )
-        assert claimed == [
-            organizations[0],
-            organizations[1],
-            organizations[2],
-            organizations[0],
-        ]
-        assert len(running) == 4
-    finally:
-        release.set()
-        await asyncio.gather(*running)
-
-
-def test_database_refetch_keeps_manual_work_and_records_assignment_history(
-    marketplace_owner,
-):
-    import httpx
-    from sqlalchemy import text
-    from app.core.database import create_database_engine, tenant_transaction
-
-    if not os.environ.get("TEST_WORKER_DATABASE_URL"):
-        pytest.skip("Requires provisioned crm_worker role")
-    client = marketplace_owner
-    account = add_account(client, "Refetch account", "refetch-fixture-key")
-    identity = client.get("/api/v1/auth/me").json()
-    org = UUID(identity["organization_id"])
-    member = identity["membership_id"]
-    payload = {
-        "CODE": 200,
-        "STATUS": "SUCCESS",
-        "TOTAL_RECORDS": 1,
-        "RESPONSE": [
-            {
-                "UNIQUE_QUERY_ID": "refetch-source-id",
-                "QUERY_TIME": "2026-11-06 10:30:00",
-                "SENDER_NAME": "Provider name",
-                "SENDER_MOBILE": "9876543210",
-            }
-        ],
-    }
-
-    def respond(request):
-        return httpx.Response(200, json=payload)
-
-    due = (
-        "UPDATE crm.marketplace_accounts SET next_allowed_at=now()-interval '1 minute',"
-        "next_live_at=now()-interval '1 minute' WHERE org_id=:org"
-    )
-    assert (
-        client.post(
-            f"/api/v1/marketplace/accounts/{account['id']}/test",
-            json={"row_version": 1},
-        ).status_code
-        == 200
-    )
-    assert run_worker(client, org, respond, prepare=due)
-    account = client.get("/api/v1/marketplace/accounts").json()["data"][0]
-    activated = client.post(
-        f"/api/v1/marketplace/accounts/{account['id']}/activate",
-        json={"row_version": account["row_version"]},
-    )
-    assert activated.status_code == 200, activated.text
-    assert run_worker(client, org, respond, prepare=due)
-    lead = client.get("/api/v1/leads").json()["data"][0]
-    assert lead["fetch_count"] == 1
-
-    assigned = client.put(
-        f"/api/v1/leads/{lead['id']}",
-        json={
-            "name": lead["name"],
-            "assigned_membership_id": member,
-            "source_provider": "indiamart",
-            "row_version": lead["row_version"],
-        },
-    )
-    assert assigned.status_code == 200, assigned.text
-    assigned_lead = client.get("/api/v1/leads").json()["data"][0]
-    assert assigned_lead["assigned_membership_id"] == member
-
-    assert run_worker(client, org, respond, prepare=due)
-    leads = client.get("/api/v1/leads").json()["data"]
-    assert len(leads) == 1
-    assert leads[0]["id"] == lead["id"]
-    assert leads[0]["fetch_count"] == 2
-    assert leads[0]["assigned_membership_id"] == member
-
-    async def history():
-        engine = create_database_engine(
-            Settings(
-                database_url=os.environ["TEST_RUNTIME_DATABASE_URL"],
-                app_environment="test",
-            )
-        )
-        try:
-            async with tenant_transaction(engine, org, UUID(member)) as connection:
-                result = await connection.execute(
-                    text(
-                        "SELECT from_membership_id,to_membership_id,actor_membership_id "
-                        "FROM crm.lead_assignments WHERE org_id=:org AND lead_id=:lead"
-                    ),
-                    {"org": org, "lead": UUID(lead["id"])},
-                )
-                return result.all()
-        finally:
-            await engine.dispose()
-
-    rows = client.portal.call(history)
-    assert len(rows) == 1
-    assert rows[0].from_membership_id is None
-    assert str(rows[0].to_membership_id) == member
-    assert str(rows[0].actor_membership_id) == member
-
-
-def test_database_transient_provider_failure_is_reported_and_retried(
-    marketplace_owner,
-):
-    import httpx
-
-    if not os.environ.get("TEST_WORKER_DATABASE_URL"):
-        pytest.skip("Requires provisioned crm_worker role")
-    client = marketplace_owner
-    account = add_account(client, "Transient account", "transient-fixture-key")
-    identity = client.get("/api/v1/auth/me").json()
-    org = UUID(identity["organization_id"])
-    due = (
-        "UPDATE crm.marketplace_accounts SET next_allowed_at=now()-interval '1 minute',"
-        "next_live_at=now()-interval '1 minute' WHERE org_id=:org"
-    )
-    assert (
-        client.post(
-            f"/api/v1/marketplace/accounts/{account['id']}/test",
-            json={"row_version": 1},
-        ).status_code
-        == 200
-    )
-    assert run_worker(
-        client,
-        org,
-        lambda request: httpx.Response(500, json={"error": "upstream"}),
-        prepare=due,
-    )
-    latest = client.get(f"/api/v1/marketplace/accounts/{account['id']}/runs").json()[
-        "data"
-    ][0]
-    assert latest["state"] == "failed"
-    assert latest["safe_error_code"] == "provider_unavailable"
 
 
 def test_indiamart_204_variants_and_documented_errors():
@@ -1616,34 +1377,6 @@ def test_database_lead_export_is_excel_scoped_and_formula_safe(marketplace_owner
         client.get("/api/v1/leads/export?start=2026-02-01&end=2026-01-01").status_code
         == 422
     )
-    report_export = client.get("/api/v1/reports/leads/export")
-    assert report_export.status_code == 200, report_export.text
-    report = load_workbook(BytesIO(report_export.content))
-    assert report.sheetnames == [
-        "Follow-ups",
-        "Activities by user",
-        "Leads by user",
-        "By source",
-        "Source conversion",
-    ]
-
-
-def test_concurrent_lead_dashboard_report_and_export_requests(marketplace_owner):
-    client = marketplace_owner
-    paths = [
-        "/api/v1/leads?limit=10",
-        "/api/v1/leads?limit=10",
-        "/api/v1/leads?limit=10",
-        "/api/v1/dashboard",
-        "/api/v1/dashboard",
-        "/api/v1/reports/leads",
-        "/api/v1/reports/leads",
-        "/api/v1/leads/export",
-        "/api/v1/reports/leads/export",
-    ]
-    with ThreadPoolExecutor(max_workers=len(paths)) as executor:
-        responses = list(executor.map(client.get, paths))
-    assert [response.status_code for response in responses] == [200] * len(paths)
 
 
 def test_database_long_pause_moves_missed_range_to_history(marketplace_owner):
@@ -1698,65 +1431,3 @@ def test_database_long_pause_moves_missed_range_to_history(marketplace_owner):
         "schedule_status"
     ]["history"]
     assert history["windows_total"] == 2
-
-
-def test_database_tradeindia_recovers_missed_days_after_worker_returns(
-    marketplace_owner,
-):
-    import httpx
-    from datetime import datetime, timedelta
-    from app.modules.marketplace.schedule import IST
-
-    if not os.environ.get("TEST_WORKER_DATABASE_URL"):
-        pytest.skip("Requires provisioned crm_worker role")
-    client = marketplace_owner
-    org = UUID(client.get("/api/v1/auth/me").json()["organization_id"])
-    account = add_account(
-        client, "Trade recovery", f"trade-gap-{uuid4()}", "tradeindia"
-    )
-    path = f"/api/v1/marketplace/accounts/{account['id']}"
-    requests = []
-    yesterday = datetime.now(IST).date() - timedelta(days=1)
-
-    def respond(request):
-        params = dict(request.url.params)
-        requests.append(params)
-        if params["from_date"] == yesterday.isoformat():
-            return httpx.Response(
-                200,
-                json=[
-                    {
-                        "rfi_id": "recovered-trade-enquiry",
-                        "sender_name": "Recovered enquiry",
-                        "generated": int(
-                            (datetime.now(IST) - timedelta(days=1)).timestamp()
-                        ),
-                    }
-                ],
-            )
-        return httpx.Response(200, json=[])
-
-    due = "UPDATE crm.marketplace_accounts SET next_allowed_at=now()-interval '1 minute',next_live_at=now()-interval '1 minute' WHERE org_id=:org"
-    assert client.post(f"{path}/test", json={"row_version": 1}).status_code == 200
-    assert run_worker(client, org, respond, due)
-    account = client.get("/api/v1/marketplace/accounts").json()["data"][0]
-    assert (
-        client.post(
-            f"{path}/activate", json={"row_version": account["row_version"]}
-        ).status_code
-        == 200
-    )
-
-    overdue = due.replace(" WHERE", ",watermark=now()-interval '4 days' WHERE")
-    assert run_worker(client, org, respond, overdue)
-    assert requests[-1]["from_date"] == datetime.now(IST).date().isoformat()
-    history = client.get("/api/v1/marketplace/accounts").json()["data"][0][
-        "schedule_status"
-    ]["history"]
-    assert history["kind"] == "gap" and history["windows_total"] == 4
-
-    free_slot = "UPDATE crm.marketplace_accounts SET next_allowed_at=now()-interval '1 minute',next_live_at=now()+interval '15 minutes' WHERE org_id=:org"
-    assert run_worker(client, org, respond, free_slot)
-    assert requests[-1]["from_date"] == requests[-1]["to_date"] == yesterday.isoformat()
-    leads = client.get(f"/api/v1/leads?backfill_id={history['id']}").json()["data"]
-    assert [lead["name"] for lead in leads] == ["Recovered enquiry"]

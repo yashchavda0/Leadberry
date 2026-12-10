@@ -96,7 +96,7 @@ class CustomFieldInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str = Field(min_length=1, max_length=100)
     field_type: Literal["text", "number", "boolean", "select"]
-    options: list[str] = Field(default_factory=list, max_length=100)
+    options: list[str] = Field(default_factory=list, max_length=1000)
     position: int = Field(ge=0, le=10000)
     is_active: bool = True
 

@@ -6,6 +6,7 @@ import { useSession } from "@/components/Session";
 import { Button } from "@/components/ui/button";
 import { ErrorNotice, Field } from "@/components/Ui";
 import { crm, errorMessage, homeFor } from "@/lib/crm";
+import { rememberedPage } from "@/lib/resume-page";
 
 export default function PasswordChangePage() {
   const { identity, reload, logout } = useSession();
@@ -29,7 +30,7 @@ export default function PasswordChangePage() {
     try {
       await crm<void>("/auth/password", { method: "POST", body: JSON.stringify({ current_password: current, new_password: next }) });
       const updated = await reload();
-      if (updated) router.replace(homeFor(updated));
+      if (updated) router.replace(rememberedPage(updated) || homeFor(updated));
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {

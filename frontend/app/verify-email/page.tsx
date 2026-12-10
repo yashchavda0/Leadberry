@@ -7,6 +7,7 @@ import { useSession } from "@/components/Session";
 import { ErrorNotice } from "@/components/Ui";
 import { Button } from "@/components/ui/button";
 import { crm, errorMessage, homeFor } from "@/lib/crm";
+import { rememberedPage } from "@/lib/resume-page";
 import { useEmailCodeRequest } from "@/lib/hooks";
 
 export default function VerifyEmailPage() {
@@ -38,7 +39,7 @@ export default function VerifyEmailPage() {
       sessionStorage.removeItem("crm-verification-next");
       if (current.password_change_required) router.replace("/password-change");
       else if (setup) setProfile(JSON.parse(setup));
-      else router.replace(next === "/account/setup" ? next : homeFor(current));
+      else router.replace(next === "/account/setup" ? next : rememberedPage(current) || homeFor(current));
     } catch (reason) { setError(errorMessage(reason)); }
     finally { setBusy(false); }
   }

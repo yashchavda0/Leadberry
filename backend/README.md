@@ -15,10 +15,13 @@ From the project root:
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-LocalBackend.ps1 -Action Migrate
 ```
 
-Start the API with uvicorn directly. The DB URLs are set in the terminal from the
-ignored secret file, so passwords are never printed or saved to `.env`. The full
-commands are in [local infrastructure setup](../docs/DOCKER-SETUP.md) (step 3).
-For a manually configured environment, from `backend`:
+Start the local API from `backend` with the project virtual environment:
+
+```powershell
+.\.venv\Scripts\python.exe ..\scripts\Invoke-LocalBackend.py run --no-worker
+```
+
+For automatic reload during development, run from `backend`:
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000 --loop app.core.event_loop:selector_event_loop --reload
@@ -30,10 +33,11 @@ the same PostgreSQL database/host/port with different users. Never run the API a
 `postgres`, the schema owner or an identity inheriting schema ownership.
 See [.env.example](.env.example) for supported settings.
 
-On Windows, Psycopg async needs the selector event loop. Uvicorn otherwise uses
-`ProactorEventLoop` when not reloading, which makes every DB call fail with a 503.
-Always pass `--loop app.core.event_loop:selector_event_loop`, with or without `--reload`. Production
-requires HTTPS origins and PostgreSQL `sslmode=verify-full`.
+On Windows, the launcher uses the selector event loop required by Psycopg async.
+It configures local database roles from the Docker secret and does not auto-reload;
+restart it after changing backend code. Omit `--no-worker` to also start the
+marketplace worker when its private key is available. Production requires HTTPS
+origins and PostgreSQL `sslmode=verify-full`.
 
 ## Core request pipeline
 

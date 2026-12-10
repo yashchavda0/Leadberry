@@ -178,6 +178,7 @@ async def update_membership(
     body: MembershipUpdate,
     *,
     deactivate_only: bool = False,
+    delete_only: bool = False,
 ) -> None:
     async with tenant_transaction(engine, principal.org_id) as connection:
         principal = await authorize_mutation(connection, principal, "users.manage")
@@ -197,6 +198,18 @@ async def update_membership(
         )
         if existing is None:
             raise AccessError(404, "membership_not_found")
+        if existing["status"] == "deleted":
+            if delete_only:
+                return
+            raise AccessError(409, "membership_deleted")
+        if body.status == "disabled" and member == principal.member_id:
+            raise AccessError(409 if principal.is_owner else 403, "cannot_deactivate_self" if principal.is_owner else "owner_required")
+        if body.status == "disabled" and existing["is_owner"] and existing["status"] == "active":
+            owners = await connection.scalar(text(
+                "SELECT count(*) FROM crm.organization_memberships WHERE org_id=:org AND status='active' AND is_owner"
+            ), {"org": principal.org_id})
+            if owners <= 1:
+                raise AccessError(409, "last_owner_required")
         if body.status == "active" and (
             existing["status"] == "invited"
             or existing["status"] == "disabled"
@@ -256,13 +269,13 @@ async def update_membership(
             await validate_permissions(
                 connection, principal, [], current_scope or "own"
             )
-        if deactivate_only:
+        if deactivate_only or delete_only:
             await connection.execute(
                 text(
-                    "UPDATE crm.organization_memberships SET status='disabled',"
+                    "UPDATE crm.organization_memberships SET status=:status,"
                     "authz_version=authz_version+1,updated_at=now() WHERE org_id=:org AND id=:id"
                 ),
-                {"org": principal.org_id, "id": member},
+                {"org": principal.org_id, "id": member, "status": "deleted" if delete_only else "disabled"},
             )
             await connection.execute(
                 text(
@@ -275,7 +288,7 @@ async def update_membership(
                 connection,
                 principal.org_id,
                 principal.member_id,
-                "membership.deactivated",
+                "membership.deleted" if delete_only else "membership.deactivated",
                 member,
             )
             return

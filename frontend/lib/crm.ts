@@ -108,7 +108,6 @@ export type MarketplaceRun = {
   finished_at: string | null;
 };
 export type Identity = {
-  display_name: string;
   organization_id: string;
   membership_id: string;
   user_id: string;
@@ -116,58 +115,13 @@ export type Identity = {
   permissions: string[];
   data_scope: Scope;
   landing_page: string | null;
-  access_mode: "full" | "export_only";
-  password_change_required: boolean;
-  email_verification_required: boolean;
+  password_change_required?: boolean;
+  email_verification_required?: boolean;
+  access_mode?: "full" | "export_only";
   session_last_activity_at?: string;
   session_warning_at?: string;
   session_expires_at?: string;
   server_time?: string;
-};
-export type PlatformOrganization = {
-  id: string;
-  slug: string;
-  name: string;
-  status: "active" | "suspended" | "closed";
-  subscription_plan: string;
-  subscription_status:
-    | "trialing"
-    | "active"
-    | "past_due"
-    | "expired"
-    | "canceled";
-  subscription_started_at: string | null;
-  subscription_ends_at: string | null;
-  export_access_until: string | null;
-  max_users: number;
-  user_count: number;
-  created_at: string;
-};
-export type PlatformUser = {
-  id: string;
-  user_id: string;
-  display_name: string;
-  status: "active" | "invited" | "disabled";
-  is_owner: boolean;
-  created_at: string;
-  email: string;
-};
-export type PlatformOperatorIdentity = {
-  user_id: string;
-  email: string;
-  full_name: string;
-  access_level: "support" | "administrator";
-};
-export type PlatformAuditEntry = {
-  id: string;
-  actor_user_id: string;
-  actor_email: string;
-  organization_id: string | null;
-  action: string;
-  entity_type: string;
-  entity_id: string | null;
-  details: Record<string, unknown>;
-  occurred_at: string;
 };
 export type Organization = {
   id: string;
@@ -239,7 +193,7 @@ export type Status = {
 export type LeadCustomField = {
   field_key: string;
   label: string;
-  field_type: import("./lead-form").FieldType;
+  field_type: "text" | "number" | "boolean" | "select";
   options: string[];
   position: number;
   is_active: boolean;
@@ -284,7 +238,7 @@ export type Lead = {
   team_id: string | null;
   team_name?: string | null;
   tags: string[];
-  custom_fields: Record<string, string | number | boolean | string[] | null>;
+  custom_fields: Record<string, string | number | boolean | null>;
   next_follow_up_at: string | null;
   archived_at: string | null;
   row_version: number;
@@ -305,72 +259,16 @@ export type Dashboard = {
   repeat_leads: number;
   repeat_contacts: number;
   timezone: string;
-  statuses: {
-    id: string;
-    name: string;
-    color: string;
-    category: string;
-    count: number;
-  }[];
+  statuses: { id: string; name: string; color: string; category: string; count: number }[];
   sources: { name: string; count: number; converted: number; lost: number }[];
-  people: {
-    id: string | null;
-    name: string;
-    total: number;
-    converted: number;
-    lost: number;
-    open: number;
-    overdue: number;
-  }[];
-  trend: {
-    day: string;
-    received: number;
-    converted: number;
-    won_events: number;
-    lost_events: number;
-  }[];
-  period: {
-    received: number;
-    converted: number;
-    lost: number;
-    previous_received: number;
-    previous_converted: number;
-    previous_lost: number;
-    start: string;
-    end: string;
-    previous_start: string;
-    previous_end: string;
-  };
+  people: { id: string | null; name: string; total: number; converted: number; lost: number; open: number; overdue: number }[];
+  trend: { day: string; received: number; converted: number }[];
+  period: { received: number; converted: number; lost: number; previous_received: number; previous_converted: number; previous_lost: number; start: string; end: string; previous_start: string; previous_end: string };
   quality: { no_contact: number; no_city: number };
-  aging: {
-    days_0_3: number;
-    days_4_7: number;
-    days_8_14: number;
-    days_15_30: number;
-    days_over_30: number;
-    unchanged_7_days: number;
-  };
-  update_speed: {
-    updated: number;
-    average_days: number | null;
-    median_days: number | null;
-  };
-  response_activity: {
-    activities: number;
-    leads_with_activity: number;
-    connected_activities: number;
-    leads_connected: number;
-    average_first_activity_hours: number | null;
-    median_first_activity_hours: number | null;
-    average_first_connected_hours: number | null;
-    median_first_connected_hours: number | null;
-  };
-  outcomes: {
-    converted_leads: number;
-    lost_leads: number;
-    conversion_events: number;
-    loss_events: number;
-  };
+  aging: { days_0_3: number; days_4_7: number; days_8_14: number; days_15_30: number; days_over_30: number; unchanged_7_days: number };
+  update_speed: { updated: number; average_days: number | null; median_days: number | null };
+  response_activity?: { leads_with_activity: number; activities: number; leads_connected: number; connected_activities: number; median_first_activity_hours: number | null; median_first_connected_hours: number | null };
+  outcomes: { converted_leads: number; lost_leads: number; conversion_events: number; loss_events: number };
   stage_activity: { name: string; leads: number; transitions: number }[];
   recent: Lead[];
 };
@@ -378,14 +276,6 @@ export type Dashboard = {
 const messages: Record<string, string> = {
   authentication_required: "Please sign in to continue.",
   invalid_credentials: "The organization, email or password is incorrect.",
-  invalid_or_expired_code:
-    "The code is incorrect, expired, or has too many attempts. Request a new code.",
-  email_delivery_unavailable:
-    "Email delivery is unavailable. Try again later or contact your administrator.",
-  email_not_configured:
-    "Email delivery is not configured. Contact your administrator.",
-  email_verification_required: "Verify your email address to continue.",
-  too_many_attempts: "Too many attempts. Please wait before trying again.",
   invalid_session: "Your session has expired. Please sign in again.",
   membership_inactive: "Your organization membership is no longer active.",
   permission_denied: "You do not have permission for this action.",
@@ -395,8 +285,6 @@ const messages: Record<string, string> = {
     "Your security token has changed. Reload this page and try again.",
   invalid_invitation:
     "This invitation is invalid, expired or already accepted.",
-  invitation_not_available:
-    "This token is no longer available. If the user still needs access, reissue their invitation.",
   mfa_required_not_available:
     "This organization requires MFA, which is not available yet. Contact its administrator.",
   grant_exceeds_access:
@@ -411,6 +299,8 @@ const messages: Record<string, string> = {
     "This change conflicts with existing data or the last-Owner protection.",
   lead_required_fields_missing:
     "Complete the required fields for this lead status before saving.",
+  lead_form_duplicate_labels:
+    "Two fields cannot use the same name. Rename or remove the duplicate field.",
   status_tag_limit_reached:
     "This lead already has the maximum number of tags for the status tag to be added.",
   reserved_custom_field_key:
@@ -419,24 +309,8 @@ const messages: Record<string, string> = {
     "Select at least one active user for automatic assignment.",
   status_assignment_pool_empty:
     "No active eligible users are available for this status assignment.",
-  intake_management_requires_full_lead_access:
-    "Managing intake keys requires organization-wide lead visibility, lead creation and contact-data access.",
-  assignment_rules_require_full_scope:
-    "Managing assignment rules requires organization-wide lead visibility.",
-  intake_key_not_found: "This API key is no longer available.",
-  invalid_team: "Choose an active team in this organization.",
-  idempotency_conflict:
-    "This submission identifier was already used with different details.",
-  intake_rate_limited:
-    "This API key has reached its request limit. Try again shortly.",
   invalid_custom_field_value:
     "One or more custom-field values do not match their configured type or options.",
-  lead_form_required_fields_missing:
-    "Complete all required fields in this section before saving.",
-  lead_form_revision_conflict:
-    "The published lead form changed. Reload it before saving.",
-  lead_form_version_conflict:
-    "This draft changed in another tab. Reload it before continuing.",
   unknown_custom_field: "A custom field is not defined for this organization.",
   system_status_protected:
     "System status names, types, and active state cannot be changed.",
@@ -449,6 +323,8 @@ const messages: Record<string, string> = {
   custom_field_required_by_status:
     "This field is required by a status and cannot be deactivated.",
   database_unavailable: "The database is unavailable. Please retry shortly.",
+  email_delivery_unavailable:
+    "We couldn't send your verification code. Please try again or contact your administrator.",
   identity_database_not_configured:
     "The identity backend is not configured. Contact your administrator.",
   rate_limited: "Too many attempts. Please wait before trying again.",
@@ -496,9 +372,6 @@ const messages: Record<string, string> = {
     "More than 50,000 leads match. Narrow the filters (for example a date range) and export again.",
 };
 
-export const marketplaceErrorMessage = (code: string) =>
-  marketplaceErrors[code] || code.replaceAll("_", " ");
-
 export const marketplaceErrors: Record<string, string> = {
   provider_credentials_rejected:
     "The provider rejected the API key. Check or regenerate it, then save and test again.",
@@ -539,56 +412,6 @@ export class ApiError extends Error {
   }
 }
 
-/** True when the server could not be reached or is failing, as opposed to rejecting a request. */
-export function isServiceError(error: unknown): boolean {
-  return (
-    error instanceof ApiError && (error.status === 0 || error.status >= 500)
-  );
-}
-
-const NETWORK_MESSAGE =
-  "We can't reach the server. Check your internet connection or try again in a moment.";
-const UNAVAILABLE_MESSAGE =
-  "The service is temporarily unavailable. Your data is safe; please try again in a moment.";
-const SERVER_ERROR_MESSAGE =
-  "Something went wrong on our side. Please try again in a moment.";
-/** True for the messages produced when the server is unreachable or failing. */
-export function isServiceMessage(message: string): boolean {
-  return (
-    message === NETWORK_MESSAGE ||
-    message === UNAVAILABLE_MESSAGE ||
-    message === SERVER_ERROR_MESSAGE
-  );
-}
-let serviceDown = false;
-function reportService(down: boolean) {
-  if (down === serviceDown || typeof window === "undefined") return;
-  serviceDown = down;
-  window.dispatchEvent(new Event(down ? "crm-service-down" : "crm-service-up"));
-}
-
-async function request(url: string, init: RequestInit): Promise<Response> {
-  let response: Response;
-  try {
-    response = await fetch(url, init);
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError")
-      throw error;
-    reportService(true);
-    throw new ApiError(0, "network_error", NETWORK_MESSAGE);
-  }
-  if (response.status >= 500) {
-    reportService(true);
-    throw new ApiError(
-      response.status,
-      "service_unavailable",
-      response.status === 500 ? SERVER_ERROR_MESSAGE : UNAVAILABLE_MESSAGE,
-    );
-  }
-  reportService(false);
-  return response;
-}
-
 export async function crm<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body) headers.set("Content-Type", "application/json");
@@ -602,7 +425,7 @@ export async function crm<T>(path: string, init: RequestInit = {}): Promise<T> {
         decodeURIComponent(cookie.slice("crm_csrf=".length)),
       );
   }
-  const response = await request(`/api/v1${path}`, {
+  const response = await fetch(`/api/v1${path}`, {
     ...init,
     headers,
     credentials: "same-origin",
@@ -664,12 +487,21 @@ export function errorMessage(error: unknown): string {
     : "An unexpected error occurred.";
 }
 
+export function isServiceError(error: unknown): boolean {
+  return error instanceof TypeError ||
+    error instanceof ApiError && (error.status === 0 || error.status >= 500);
+}
+
+export function isServiceMessage(message: string): boolean {
+  return /(?:\b5\d{2}\b|backend availability|failed to fetch|fetch failed|network error|network request failed|load failed|service unavailable|temporarily unavailable)/i.test(message);
+}
+
 /** Downloads a file response (such as an Excel export) and returns the saved file name. */
 export async function download(
   path: string,
   fallbackName: string,
 ): Promise<string> {
-  const response = await request(`/api/v1${path}`, {
+  const response = await fetch(`/api/v1${path}`, {
     credentials: "same-origin",
     cache: "no-store",
   });

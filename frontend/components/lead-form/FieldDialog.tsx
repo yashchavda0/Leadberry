@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { FIELD_TYPES, identity, isPinned, type Condition, type FieldType, type FormField, type FormSchema } from "@/lib/lead-form";
+import { duplicateLabelFields, FIELD_TYPES, identity, isPinned, type Condition, type FieldType, type FormField, type FormSchema } from "@/lib/lead-form";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/Ui";
@@ -24,7 +24,9 @@ export default function FieldDialog({ target, schema, disabled, onCancel, onSave
   const condition = draft.visible_when;
   const dependency = condition ? schema.fields.find(item => identity(item) === condition.field) : undefined;
   const dependencyNumeric = dependency ? NUMBER_TYPES.includes(dependency.field_type) : false;
-  const canSave = !disabled && draft.label.trim().length > 0 && (!choices || draft.options.some(option => option.trim()));
+  const previewFields = schema.fields.map(item => identity(item) === identity(draft) ? draft : item);
+  const duplicateName = duplicateLabelFields(previewFields).length > 0;
+  const canSave = !disabled && draft.label.trim().length > 0 && !duplicateName && draft.options.length <= 1000 && (!choices || draft.options.some(option => option.trim()));
 
   function changeType(type: FieldType) {
     setDraft({ ...draft, field_type: type, options: CHOICE_TYPES.includes(type) ? (draft.options.length ? draft.options : ["Option 1", "Option 2"]) : [] });
@@ -41,12 +43,12 @@ export default function FieldDialog({ target, schema, disabled, onCancel, onSave
       </DialogHeader>
       <fieldset className="fb-form" disabled={disabled}>
         <div className="fb-form-grid">
-          <Field label="Field name"><input className="input" value={draft.label} maxLength={100} placeholder="e.g. Budget" onChange={event => setDraft({ ...draft, label: event.target.value })} /></Field>
+          <Field label="Field name"><input className="input" value={draft.label} maxLength={100} placeholder="e.g. Budget" aria-invalid={duplicateName} onChange={event => setDraft({ ...draft, label: event.target.value })} />{duplicateName && <span className="hint" role="alert">This field name is already in use. Choose a unique name.</span>}</Field>
           <Field label="Field type"><select className="select" value={draft.field_type} disabled={!custom} onChange={event => changeType(event.target.value as FieldType)}>{Object.entries(FIELD_TYPES).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></Field>
           <Field label="Section"><select className="select" value={sectionId} disabled={pinned} onChange={event => setSectionId(event.target.value)}>{schema.sections.map(section => <option key={section.id} value={section.id}>{section.label}</option>)}</select></Field>
           <Field label="Width"><select className="select" value={draft.width} onChange={event => setDraft({ ...draft, width: event.target.value as FormField["width"] })}><option value="half">Half row</option><option value="full">Full row</option></select></Field>
         </div>
-        {choices && <Field label="Choices" hint="One choice per line."><textarea className="input" rows={4} value={draft.options.join("\n")} onChange={event => setDraft({ ...draft, options: event.target.value.split("\n") })} /></Field>}
+        {choices && <Field label="Choices" hint="Up to 1,000 choices; one choice per line."><textarea className="input" rows={4} value={draft.options.join("\n")} onChange={event => setDraft({ ...draft, options: event.target.value.split("\n").slice(0, 1000) })} /></Field>}
         <Field label="Help text" hint="Shown under the field on lead records."><textarea className="input" rows={2} maxLength={300} value={draft.help_text} onChange={event => setDraft({ ...draft, help_text: event.target.value })} /></Field>
         <div className="fb-form-group">
           <h3>Rules</h3>

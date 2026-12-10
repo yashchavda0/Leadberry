@@ -17,7 +17,7 @@ function clockOffset(timing: Timing) {
   return new Date(timing.server_time).getTime() - Date.now();
 }
 
-export default function SessionIdleMonitor({ identity, logout }: { identity: Identity; logout: () => Promise<void> }) {
+export default function SessionIdleMonitor({ identity, logout }: { identity: Identity; logout: (reason?: "idle" | "manual") => Promise<void> }) {
   const [timing, setTiming] = useState<Timing | null>(() => identity.session_warning_at && identity.session_expires_at && identity.server_time ? identity as Timing : null);
   const [warning, setWarning] = useState(false);
   const [remaining, setRemaining] = useState(0);
@@ -28,11 +28,11 @@ export default function SessionIdleMonitor({ identity, logout }: { identity: Ide
   const endingRef = useRef(false);
   const serverOffset = useRef(0);
 
-  const endSession = useCallback(async () => {
+  const endSession = useCallback(async (reason: "idle" | "manual" = "manual") => {
     if (endingRef.current) return;
     endingRef.current = true;
     setEnding(true);
-    try { await logout(); } catch { /* The server may already have expired the session. */ }
+    try { await logout(reason); } catch { /* The server may already have expired the session. */ }
   }, [logout]);
 
   const applyTiming = useCallback((next: Timing, broadcast = true) => {
@@ -93,7 +93,7 @@ export default function SessionIdleMonitor({ identity, logout }: { identity: Ide
       const expiresAt = new Date(timing.session_expires_at).getTime();
       const warningAt = new Date(timing.session_warning_at).getTime();
       setRemaining(Math.max(0, Math.ceil((expiresAt - serverNow) / 1000)));
-      if (serverNow >= expiresAt) { void endSession(); return; }
+      if (serverNow >= expiresAt) { void endSession("idle"); return; }
       if (serverNow >= warningAt) setWarning(true);
       if (!warning && pendingActivity.current && (Date.now() - lastHeartbeat.current >= 15000 || serverNow >= warningAt - 15000)) void heartbeat();
     };

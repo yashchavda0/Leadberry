@@ -51,6 +51,18 @@ def test_default_idle_timeout_and_lead_page_limit(monkeypatch):
     assert limit["schema"]["maximum"] == 500
 
 
+def test_uvicorn_accepts_custom_selector_loop_with_reload():
+    from uvicorn import Config
+    from uvicorn.main import main
+    from app.core.event_loop import selector_event_loop
+
+    loop = "app.core.event_loop:selector_event_loop"
+    context = main.make_context("uvicorn", ["app.main:create_app", "--factory", "--loop", loop, "--reload"])
+    assert context.params["loop"] == loop
+    assert context.params["reload"] is True
+    assert Config("app.main:create_app", factory=True, loop=loop, reload=True).get_loop_factory() is selector_event_loop
+
+
 @pytest.mark.asyncio
 async def test_redis_resource_degrades_without_raising():
     resource = RedisResource(FailingRedis())

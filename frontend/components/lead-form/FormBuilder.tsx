@@ -5,7 +5,7 @@ import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, us
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { ArrowDown, ArrowUp, Eye, Layers, Monitor, Plus, Redo2, Save, Smartphone, Trash2, Undo2, Upload } from "lucide-react";
 import { crm, errorMessage } from "@/lib/crm";
-import { type Answers, FIELD_TYPES, type FormDraft, type FormField, type FormSchema, identity, isPinned } from "@/lib/lead-form";
+import { type Answers, duplicateLabelFields, FIELD_TYPES, type FormDraft, type FormField, type FormSchema, identity, isPinned } from "@/lib/lead-form";
 import { useSession } from "@/components/Session";
 import { useNotify } from "@/components/Notifications";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -52,7 +52,13 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
     setHistory(updated); setCursor(updated.length - 1);
   }
   function updateField(next: FormField) {
-    change({ ...schema, fields: schema.fields.map(item => identity(item) === identity(next) ? next : item) });
+    const fields = schema.fields.map(item => identity(item) === identity(next) ? next : item);
+    const duplicates = duplicateLabelFields(fields);
+    if (duplicates.length) {
+      notify.warning(`Field name "${duplicates[0]}" is already in use. Use a unique name.`);
+      return;
+    }
+    change({ ...schema, fields });
   }
   function moveField(key: string, destination: string, target?: string) {
     if (isPinned(key) && destination !== "lead") return;
@@ -87,7 +93,11 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
   function addField() {
     if (schema.fields.filter(item => item.source === "custom").length >= 200) return notify.warning("You can add up to 200 custom fields.");
     const key = `field_${crypto.randomUUID().replaceAll("-", "")}`;
-    const field: FormField = { source: "custom", key, label: "Untitled field", field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null };
+    const existingNames = new Set(schema.fields.map(item => item.label.trim().toLocaleLowerCase()));
+    let label = "Untitled field";
+    let suffix = 2;
+    while (existingNames.has(label.toLocaleLowerCase())) label = `Untitled field ${suffix++}`;
+    const field: FormField = { source: "custom", key, label, field_type: "text", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null };
     change({ ...schema, fields: [...schema.fields, field], sections: schema.sections.map(item => item.id === section.id ? { ...item, fields: [...item.fields, identity(field)] } : item) });
     setSelectedField(identity(field));
   }
@@ -117,6 +127,10 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
 
   async function saveDraft() {
     const definition = { ...schema, fields: schema.fields.map(item => ({ ...item, options: item.options.map(option => option.trim()).filter(Boolean) })) };
+    const duplicates = duplicateLabelFields(definition.fields);
+    if (duplicates.length) {
+      throw new Error(`Field name "${duplicates[0]}" is used more than once. Use a unique name.`);
+    }
     const result = await crm<{ version: number }>("/lead-form/draft", { method: "PUT", body: JSON.stringify({ version, definition }) });
     setVersion(result.version); setSaved(JSON.stringify(schema));
     return result.version;

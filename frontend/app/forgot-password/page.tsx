@@ -56,7 +56,7 @@ export default function ForgotPasswordPage() {
     <ErrorNotice error={error} />
     <div className="verify-form">
       {!account ? <>
-        <Field label="Organization slug"><input className="input" name="organization_slug" required pattern="[a-z0-9][a-z0-9-]{2,62}" autoComplete="organization" /></Field>
+        <Field label="Organization slug"><input className="input" name="organization_slug" required pattern="[a-z0-9](?:[a-z0-9]|-){2,62}" autoComplete="organization" /></Field>
         <Field label="Email"><input className="input" name="email" type="email" required autoComplete="username" /></Field>
       </> : <>
         <Field label="Reset code"><input className="input verify-otp" name="code" inputMode="numeric" autoComplete="one-time-code" placeholder="000000" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></Field>

@@ -52,7 +52,7 @@ export default function LeadForm({ lead }: { lead?: Lead }) {
       const tags = [...new Set(String(values.tags || "").split(",").map(tag => tag.trim()).filter(Boolean))];
       if (!String(values.name || "").trim()) throw new Error("Enter a lead name.");
       if (tags.length > 20 || tags.some(tag => tag.length > 50)) throw new Error("Use up to 20 tags, each no longer than 50 characters.");
-      const custom: Record<string, string | number | boolean | null> = pii ? { ...(lead?.custom_fields || {}) } : {};
+      const custom: Record<string, string | number | boolean | string[] | null> = pii ? { ...(lead?.custom_fields || {}) } : {};
       if (pii) for (const field of options.data?.custom_fields || []) {
         const key = `custom_${field.field_key}`;
         const value = formData.get(key);
@@ -107,7 +107,7 @@ export default function LeadForm({ lead }: { lead?: Lead }) {
     <LeadFormSection title="Status & ownership">
       <Field label="Status"><Select name="status_id" value={effectiveStatusId} onValueChange={setStatusId} required><SelectTrigger className="lead-form-select" aria-label="Status"><SelectValue placeholder="Choose a status" /></SelectTrigger><SelectContent>{options.data?.statuses.map(status => <SelectItem key={status.id} value={status.id}>{status.name}</SelectItem>)}</SelectContent></Select></Field>
       <Field label="Next follow-up" hint={isRequired("next_follow_up_at") ? "Required for selected status" : undefined}><input className="input" type="datetime-local" name="next_follow_up_at" defaultValue={localDate(lead?.next_follow_up_at || null)} required={isRequired("next_follow_up_at")} /></Field>
-      <Field label="Source"><input className="input" name="source_provider" defaultValue={lead?.source_provider || "manual"} required pattern="[a-z0-9_-]{1,100}" maxLength={100} /></Field>
+      <Field label="Source"><input className="input" name="source_provider" defaultValue={lead?.source_provider || "manual"} required pattern="(?:[a-z0-9_]|-){1,100}" maxLength={100} /></Field>
       <Field label="Tags" hint={isRequired("tags") ? "Required for selected status" : undefined}><input className="input" name="tags" placeholder="e.g. Priority, Retail" defaultValue={lead?.tags.join(", ") || ""} required={isRequired("tags")} maxLength={1039} /></Field>
       {can("leads.assign") && <><LeadAssignmentPicker path="/leads/assignees" label="Assigned user" value={assignee[0] || ""} initialLabel={lead?.assignee || (assignee[0] === identity?.membership_id ? "Me" : undefined)} onChange={id => setAssignee(id ? [id] : [])} /><LeadAssignmentPicker path="/teams" label="Assigned team" value={team[0] || ""} emptyLabel="No team" onChange={id => setTeam(id ? [id] : [])} /></>}
     </LeadFormSection>

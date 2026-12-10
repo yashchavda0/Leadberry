@@ -108,6 +108,7 @@ export type MarketplaceRun = {
   finished_at: string | null;
 };
 export type Identity = {
+  display_name: string;
   organization_id: string;
   membership_id: string;
   user_id: string;
@@ -122,6 +123,51 @@ export type Identity = {
   session_warning_at?: string;
   session_expires_at?: string;
   server_time?: string;
+};
+export type PlatformOperatorIdentity = {
+  user_id: string;
+  email: string;
+  full_name: string;
+  access_level: "support" | "administrator";
+};
+export type PlatformAuditEntry = {
+  id: string;
+  actor_user_id: string;
+  actor_email: string;
+  organization_id: string | null;
+  action: string;
+  entity_type: string;
+  entity_id: string | null;
+  details: Record<string, unknown>;
+  occurred_at: string;
+};
+export type PlatformOrganization = {
+  id: string;
+  slug: string;
+  name: string;
+  status: "active" | "suspended" | "closed";
+  subscription_plan: string;
+  subscription_status:
+    | "trialing"
+    | "active"
+    | "past_due"
+    | "expired"
+    | "canceled";
+  subscription_started_at: string | null;
+  subscription_ends_at: string | null;
+  export_access_until: string | null;
+  max_users: number;
+  user_count: number;
+  created_at: string;
+};
+export type PlatformUser = {
+  id: string;
+  user_id: string;
+  display_name: string;
+  status: "active" | "invited" | "disabled" | "deleted";
+  is_owner: boolean;
+  created_at: string;
+  email: string;
 };
 export type Organization = {
   id: string;
@@ -164,7 +210,7 @@ export type Member = {
   id: string;
   display_name: string;
   email: string;
-  status: "active" | "invited" | "disabled";
+  status: "active" | "invited" | "disabled" | "deleted";
   is_owner: boolean;
   visibility_override: Scope | null;
   role_ids: string[];
@@ -193,7 +239,7 @@ export type Status = {
 export type LeadCustomField = {
   field_key: string;
   label: string;
-  field_type: "text" | "number" | "boolean" | "select";
+  field_type: import("./lead-form").FieldType;
   options: string[];
   position: number;
   is_active: boolean;
@@ -238,7 +284,7 @@ export type Lead = {
   team_id: string | null;
   team_name?: string | null;
   tags: string[];
-  custom_fields: Record<string, string | number | boolean | null>;
+  custom_fields: Record<string, string | number | boolean | string[] | null>;
   next_follow_up_at: string | null;
   archived_at: string | null;
   row_version: number;
@@ -259,16 +305,64 @@ export type Dashboard = {
   repeat_leads: number;
   repeat_contacts: number;
   timezone: string;
-  statuses: { id: string; name: string; color: string; category: string; count: number }[];
+  statuses: {
+    id: string;
+    name: string;
+    color: string;
+    category: string;
+    count: number;
+  }[];
   sources: { name: string; count: number; converted: number; lost: number }[];
-  people: { id: string | null; name: string; total: number; converted: number; lost: number; open: number; overdue: number }[];
+  people: {
+    id: string | null;
+    name: string;
+    total: number;
+    converted: number;
+    lost: number;
+    open: number;
+    overdue: number;
+  }[];
   trend: { day: string; received: number; converted: number }[];
-  period: { received: number; converted: number; lost: number; previous_received: number; previous_converted: number; previous_lost: number; start: string; end: string; previous_start: string; previous_end: string };
+  period: {
+    received: number;
+    converted: number;
+    lost: number;
+    previous_received: number;
+    previous_converted: number;
+    previous_lost: number;
+    start: string;
+    end: string;
+    previous_start: string;
+    previous_end: string;
+  };
   quality: { no_contact: number; no_city: number };
-  aging: { days_0_3: number; days_4_7: number; days_8_14: number; days_15_30: number; days_over_30: number; unchanged_7_days: number };
-  update_speed: { updated: number; average_days: number | null; median_days: number | null };
-  response_activity?: { leads_with_activity: number; activities: number; leads_connected: number; connected_activities: number; median_first_activity_hours: number | null; median_first_connected_hours: number | null };
-  outcomes: { converted_leads: number; lost_leads: number; conversion_events: number; loss_events: number };
+  aging: {
+    days_0_3: number;
+    days_4_7: number;
+    days_8_14: number;
+    days_15_30: number;
+    days_over_30: number;
+    unchanged_7_days: number;
+  };
+  update_speed: {
+    updated: number;
+    average_days: number | null;
+    median_days: number | null;
+  };
+  response_activity?: {
+    leads_with_activity: number;
+    activities: number;
+    leads_connected: number;
+    connected_activities: number;
+    median_first_activity_hours: number | null;
+    median_first_connected_hours: number | null;
+  };
+  outcomes: {
+    converted_leads: number;
+    lost_leads: number;
+    conversion_events: number;
+    loss_events: number;
+  };
   stage_activity: { name: string; leads: number; transitions: number }[];
   recent: Lead[];
 };
@@ -402,6 +496,9 @@ export const marketplaceErrors: Record<string, string> = {
     "Set a default lead status, then sync again.",
 };
 
+export const marketplaceErrorMessage = (code: string) =>
+  marketplaceErrors[code] || code.replaceAll("_", " ");
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -488,12 +585,16 @@ export function errorMessage(error: unknown): string {
 }
 
 export function isServiceError(error: unknown): boolean {
-  return error instanceof TypeError ||
-    error instanceof ApiError && (error.status === 0 || error.status >= 500);
+  return (
+    error instanceof TypeError ||
+    (error instanceof ApiError && (error.status === 0 || error.status >= 500))
+  );
 }
 
 export function isServiceMessage(message: string): boolean {
-  return /(?:\b5\d{2}\b|backend availability|failed to fetch|fetch failed|network error|network request failed|load failed|service unavailable|temporarily unavailable)/i.test(message);
+  return /(?:\b5\d{2}\b|backend availability|failed to fetch|fetch failed|network error|network request failed|load failed|service unavailable|temporarily unavailable)/i.test(
+    message,
+  );
 }
 
 /** Downloads a file response (such as an Excel export) and returns the saved file name. */

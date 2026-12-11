@@ -13,7 +13,13 @@ from ..identity.dependencies import User
 from ..identity.service import AccessError, Principal, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
 from .queries import JOINS, access, fields, lead_payload, visibility
-from .schemas import LeadAssignmentInput, LeadInput, LeadStatusChange, LeadUpdate, VersionInput
+from .schemas import (
+    LeadAssignmentInput,
+    LeadInput,
+    LeadStatusChange,
+    LeadUpdate,
+    VersionInput,
+)
 from .configuration import BUILTIN_FIELDS
 
 router = APIRouter(prefix="/api/v1", tags=["Leads"])
@@ -97,6 +103,8 @@ async def validate_assignment_references(
             {"org": user.org_id, "id": body.team_id},
         ):
             raise AccessError(422, "invalid_team")
+
+
 def has_value(value) -> bool:
     if value is None:
         return False
@@ -197,15 +205,6 @@ async def apply_status_rules(
         .scalars()
         .all()
     )
-    category = await connection.scalar(
-        text(
-            "SELECT category FROM crm.lead_statuses "
-            "WHERE org_id=:org AND id=:status"
-        ),
-        {"org": org_id, "status": status_id},
-    )
-    if category == "pending" and "next_follow_up_at" not in required:
-        required = [*required, "next_follow_up_at"]
     custom = values.get("custom_fields") or {}
     missing = [
         key
@@ -428,7 +427,11 @@ async def grant_lead_access(
             },
         )
         await audit(
-            connection, current.org_id, current.member_id, "lead.access_granted", lead_id
+            connection,
+            current.org_id,
+            current.member_id,
+            "lead.access_granted",
+            lead_id,
         )
         return {"lead_id": lead_id, "membership_id": membership_id}
 
@@ -448,7 +451,11 @@ async def revoke_lead_access(
             {"org": current.org_id, "lead": lead_id, "member": membership_id},
         )
         await audit(
-            connection, current.org_id, current.member_id, "lead.access_revoked", lead_id
+            connection,
+            current.org_id,
+            current.member_id,
+            "lead.access_revoked",
+            lead_id,
         )
         return {"lead_id": lead_id, "membership_id": membership_id}
 
@@ -526,9 +533,6 @@ async def change_status(
         )
         if target_status is None:
             raise AccessError(422, "invalid_status")
-        if target_status["category"] == "pending" and body.next_follow_up_at is None:
-            raise AccessError(422, "lead_required_fields_missing")
-
         values = dict(lead)
         values["tags"] = list(lead["tags"] or [])
         values["custom_fields"] = dict(lead["custom_fields"] or {})
@@ -665,7 +669,9 @@ async def create(body: LeadInput, request: Request, user: User):
 
 
 @router.put("/leads/{lead_id}/assignment")
-async def assign(lead_id: UUID, body: LeadAssignmentInput, request: Request, user: User):
+async def assign(
+    lead_id: UUID, body: LeadAssignmentInput, request: Request, user: User
+):
     async with access(request, user, "leads.assign") as (connection, current):
         if "leads.view" not in current.permissions:
             raise AccessError(403, "permission_denied")
@@ -674,14 +680,23 @@ async def assign(lead_id: UUID, body: LeadAssignmentInput, request: Request, use
             raise AccessError(409, "lead_archived")
         await validate_assignment_references(connection, current, body)
         if current.data_scope != "all" and body.assigned_membership_id not in (
-            None, current.member_id
+            None,
+            current.member_id,
         ):
             raise AccessError(403, "assignment_exceeds_scope")
-        if current.data_scope != "all" and body.team_id and not await connection.scalar(
-            text(
-                "SELECT 1 FROM crm.team_memberships WHERE org_id=:org AND team_id=:team AND membership_id=:member"
-            ),
-            {"org": current.org_id, "team": body.team_id, "member": current.member_id},
+        if (
+            current.data_scope != "all"
+            and body.team_id
+            and not await connection.scalar(
+                text(
+                    "SELECT 1 FROM crm.team_memberships WHERE org_id=:org AND team_id=:team AND membership_id=:member"
+                ),
+                {
+                    "org": current.org_id,
+                    "team": body.team_id,
+                    "member": current.member_id,
+                },
+            )
         ):
             raise AccessError(403, "assignment_exceeds_scope")
         version = await connection.scalar(
@@ -692,14 +707,19 @@ async def assign(lead_id: UUID, body: LeadAssignmentInput, request: Request, use
                 f"AND {visibility(current)} RETURNING row_version"
             ),
             {
-                "org": current.org_id, "id": lead_id, "member": current.member_id,
-                "assignee": body.assigned_membership_id, "team": body.team_id,
+                "org": current.org_id,
+                "id": lead_id,
+                "member": current.member_id,
+                "assignee": body.assigned_membership_id,
+                "team": body.team_id,
                 "version": body.row_version,
             },
         )
         if version is None:
             raise AccessError(409, "lead_version_conflict")
-        await audit(connection, current.org_id, current.member_id, "lead.assigned", lead_id)
+        await audit(
+            connection, current.org_id, current.member_id, "lead.assigned", lead_id
+        )
         return {"id": lead_id, "row_version": version}
 
 

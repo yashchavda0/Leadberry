@@ -50,7 +50,7 @@ export default function PermissionOverrides({ catalog, overrides, onChange }: { 
             <span><button type="button" className="permission-group-action" disabled={!usable.length} onClick={() => set(usable, "allow")}>Allow all</button>
               <button type="button" className="permission-group-action" onClick={() => set(items.map(item => item.code), "inherit")}>Reset</button></span></div>
           {items.map(permission => { const state = stateOf(permission.code); const canAllow = grantable(permission); return <div key={permission.code} className={cn("override-row2", state !== "inherit" && `is-${state}`)}>
-            <span className="override-name"><code>{permission.code}</code><small>{permission.action.replaceAll("_", " ")}</small></span>
+            <span className="override-name"><code>{permission.code}</code><small>{permission.code === "leads.download" ? "Download individual lead details" : permission.action.replaceAll("_", " ")}</small></span>
             <span className="seg" role="group" aria-label={`${permission.code} access`}>
               <button type="button" aria-pressed={state === "inherit"} onClick={() => set([permission.code], "inherit")}>From roles</button>
               <Tip label="You can only allow permissions you hold yourself" disabled={canAllow}><span><button type="button" className="allow" aria-pressed={state === "allow"} disabled={!canAllow} onClick={() => set([permission.code], "allow")}><Icon name="check" size={13} />Allow</button></span></Tip>

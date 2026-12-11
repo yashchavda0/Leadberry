@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { LockKeyhole } from "lucide-react";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ErrorNotice, Field } from "@/components/Ui";
@@ -47,7 +48,7 @@ export default function ForgotPasswordPage() {
 
   return <div className="auth-container verify-page"><form className="card verify-card" onSubmit={account ? confirm : request}>
     <div className="verify-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></svg>
+      <LockKeyhole size={32} strokeWidth={1.8} />
     </div>
     <div className="verify-steps" aria-label={`Step ${account ? 2 : 1} of 2`}><span className="verify-step-dot is-active" /><span className={account ? "verify-step-dot is-active" : "verify-step-dot"} /></div>
     <span className="eyebrow">{account ? "STEP 2 OF 2" : "STEP 1 OF 2"}</span>

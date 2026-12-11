@@ -22,7 +22,7 @@ export default function AccountPage() {
   }
   const detail = (label: string, value: string, copyable?: boolean) => <div className="account-detail" key={label}>
     <small>{label}</small>
-    <span><strong className={copyable ? "account-id" : undefined}>{value}</strong>{copyable && <Tip label={`Copy ${label.toLowerCase()}`}><button type="button" className="account-copy" aria-label={`Copy ${label.toLowerCase()}`} onClick={() => void copy(label, value)}><Icon name="edit" size={14} /></button></Tip>}</span>
+    <span><strong className={copyable ? "account-id" : undefined}>{value}</strong>{copyable && <Tip label={`Copy ${label.toLowerCase()}`}><button type="button" className="account-copy" aria-label={`Copy ${label.toLowerCase()}`} onClick={() => void copy(label, value)}><Icon name="copy" size={14} /></button></Tip>}</span>
   </div>;
   return <>
     <Card className="account-hero">

@@ -3,13 +3,16 @@ import binascii
 import json
 import math
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Query, Request
+from pydantic import Field
 from sqlalchemy import text
 
-from ..identity.dependencies import User
+from ...core.database import tenant_transaction
+from ..identity.dependencies import User, identity
+from ..identity.schemas import Input
 from ..identity.service import AccessError, Principal, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
 from .queries import JOINS, access, fields, lead_payload, visibility
@@ -23,6 +26,23 @@ from .schemas import (
 from .configuration import BUILTIN_FIELDS
 
 router = APIRouter(prefix="/api/v1", tags=["Leads"])
+
+
+class BulkAssignmentInput(Input):
+    mode: Literal["team", "user", "round_robin"]
+    team_id: UUID | None = None
+    assigned_membership_id: UUID | None = None
+    expected_count: int = Field(ge=0)
+
+
+class SelectedLead(Input):
+    id: UUID
+    row_version: int = Field(ge=1)
+
+
+class SelectedTeamAssignment(Input):
+    team_id: UUID
+    leads: list[SelectedLead] = Field(min_length=1, max_length=1000)
 
 
 def require_share_manager(user: Principal) -> None:
@@ -392,10 +412,175 @@ async def assignees(
         }
 
 
+@router.get("/leads/shareable-users")
+async def shareable_users(
+    request: Request,
+    user: User,
+    limit: int = Query(25, ge=1, le=100),
+    after: UUID | None = None,
+    q: str = Query("", max_length=200),
+):
+    async with access(request, user, "leads.share") as (connection, current):
+        require_share_manager(current)
+        async with tenant_transaction(identity(request).engine, current.org_id, current.member_id) as identity_connection:
+            rows = (
+                (
+                    await identity_connection.execute(
+                        text(
+                            "SELECT m.id,m.display_name,m.status,u.email FROM crm.organization_memberships m "
+                            "JOIN crm.app_users u ON u.id=m.user_id "
+                            "WHERE m.org_id=:org AND m.status='active' "
+                            "AND (strpos(lower(m.display_name),lower(:q))>0 OR strpos(lower(u.email),lower(:q))>0) "
+                            "AND (CAST(:after AS uuid) IS NULL OR m.id>:after) ORDER BY m.id LIMIT :limit"
+                        ),
+                        {"org": current.org_id, "after": after, "limit": limit + 1, "q": q.strip()},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+        return {
+            "data": [dict(row) for row in rows[:limit]],
+            "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None,
+        }
+
+
+@router.post("/leads/bulk-assignment/selected")
+async def assign_selected_team(body: SelectedTeamAssignment, request: Request, user: User):
+    async with access(request, user, "leads.assign") as (connection, current):
+        if "leads.view" not in current.permissions or current.data_scope != "all":
+            raise AccessError(403, "permission_denied")
+        versions = {lead.id: lead.row_version for lead in body.leads}
+        if len(versions) != len(body.leads):
+            raise AccessError(422, "invalid_selection")
+        team = await connection.scalar(
+            text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"),
+            {"org": current.org_id, "team": body.team_id},
+        )
+        if not team:
+            raise AccessError(422, "invalid_team")
+        rows = (await connection.execute(
+            text("SELECT id,row_version,archived_at FROM crm.leads WHERE org_id=:org AND id=ANY(:ids) ORDER BY id FOR UPDATE"),
+            {"org": current.org_id, "ids": list(versions)},
+        )).mappings().all()
+        if len(rows) != len(versions) or any(row["archived_at"] is not None or row["row_version"] != versions[row["id"]] for row in rows):
+            raise AccessError(409, "bulk_assignment_selection_changed")
+        await connection.execute(
+            text("UPDATE crm.leads SET team_id=:team,row_version=row_version+1,updated_at=now() WHERE org_id=:org AND id=ANY(:ids)"),
+            {"org": current.org_id, "ids": list(versions), "team": body.team_id},
+        )
+        await audit(connection, current.org_id, current.member_id, "lead.bulk_assigned", body.team_id)
+        return {"count": len(rows)}
+
+
+@router.get("/leads/bulk-assignment/unassigned")
+async def unassigned_count(request: Request, user: User):
+    async with access(request, user, "leads.assign") as (connection, current):
+        if "leads.view" not in current.permissions or current.data_scope != "all":
+            raise AccessError(403, "permission_denied")
+        count = await connection.scalar(
+            text("SELECT count(*) FROM crm.leads WHERE org_id=:org AND archived_at IS NULL AND assigned_membership_id IS NULL"),
+            {"org": current.org_id},
+        )
+        return {"count": count}
+
+
+@router.post("/leads/bulk-assignment/unassigned")
+async def bulk_assign_unassigned(body: BulkAssignmentInput, request: Request, user: User):
+    async with access(request, user, "leads.assign") as (connection, current):
+        if "leads.view" not in current.permissions or current.data_scope != "all":
+            raise AccessError(403, "permission_denied")
+        if body.mode in ("team", "round_robin") and not body.team_id:
+            raise AccessError(422, "invalid_team")
+        if body.mode == "user" and not body.assigned_membership_id:
+            raise AccessError(422, "invalid_assignee")
+        if body.mode != "user" and body.assigned_membership_id:
+            raise AccessError(422, "invalid_assignee")
+        await validate_assignment_references(connection, current, body)
+        members = []
+        if body.mode == "round_robin":
+            members = list((await connection.scalars(
+                text(
+                    "SELECT m.id FROM crm.team_memberships tm "
+                    "JOIN crm.organization_memberships m ON m.org_id=tm.org_id AND m.id=tm.membership_id "
+                    "WHERE tm.org_id=:org AND tm.team_id=:team AND m.status='active' AND (m.is_owner OR COALESCE("
+                    "(SELECT x.allowed AND p.is_delegable FROM crm.membership_permission_overrides x "
+                    "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id AND x.membership_id=m.id AND x.permission_code='leads.view'),"
+                    "EXISTS(SELECT 1 FROM crm.membership_roles mr JOIN crm.roles r ON r.org_id=mr.org_id AND r.id=mr.role_id AND r.is_active "
+                    "JOIN crm.role_permissions rp ON rp.org_id=r.org_id AND rp.role_id=r.id AND rp.permission_code='leads.view' "
+                    "WHERE mr.org_id=m.org_id AND mr.membership_id=m.id))) ORDER BY m.id"
+                ),
+                {"org": current.org_id, "team": body.team_id},
+            )).all())
+            if not members:
+                raise AccessError(422, "status_assignment_pool_empty")
+        rows = (await connection.scalars(
+            text("SELECT id FROM crm.leads WHERE org_id=:org AND archived_at IS NULL AND assigned_membership_id IS NULL ORDER BY id FOR UPDATE"),
+            {"org": current.org_id},
+        )).all()
+        if len(rows) != body.expected_count:
+            raise AccessError(409, "bulk_assignment_count_changed")
+        if rows:
+            if body.mode == "round_robin":
+                await connection.execute(
+                    text(
+                        "UPDATE crm.leads l SET assigned_membership_id=(CAST(:members AS uuid[]))[(ranked.position % :member_count + 1)::int],"
+                        "team_id=:team,row_version=l.row_version+1,updated_at=now() "
+                        "FROM (SELECT id,row_number() OVER (ORDER BY id)-1 AS position FROM crm.leads "
+                        "WHERE org_id=:org AND id=ANY(:ids)) ranked "
+                        "WHERE l.org_id=:org AND l.id=ranked.id AND l.assigned_membership_id IS NULL"
+                    ),
+                    {"org": current.org_id, "ids": list(rows), "team": body.team_id, "members": members, "member_count": len(members)},
+                )
+            else:
+                await connection.execute(
+                    text("UPDATE crm.leads SET assigned_membership_id=:assignee,team_id=:team,row_version=row_version+1,updated_at=now() WHERE org_id=:org AND id=ANY(:ids) AND assigned_membership_id IS NULL"),
+                    {"org": current.org_id, "ids": list(rows), "team": body.team_id, "assignee": body.assigned_membership_id},
+                )
+            await audit(connection, current.org_id, current.member_id, "lead.bulk_assigned", None)
+        return {"count": len(rows)}
+
+
 @router.get("/leads/{lead_id}")
 async def detail(lead_id: UUID, request: Request, user: User):
     async with access(request, user, "leads.view") as (connection, current):
         return await get_lead(connection, current, lead_id)
+
+
+@router.get("/leads/{lead_id}/access")
+async def lead_access(lead_id: UUID, request: Request, user: User):
+    async with access(request, user, "leads.share") as (connection, current):
+        require_share_manager(current)
+        await get_lead(connection, current, lead_id)
+        rows = (
+            (
+                await connection.execute(
+                    text(
+                        "SELECT m.id,m.display_name,m.status FROM crm.lead_access_grants g "
+                        "JOIN crm.organization_memberships m ON m.org_id=g.org_id AND m.id=g.membership_id "
+                        "WHERE g.org_id=:org AND g.lead_id=:lead ORDER BY m.display_name,m.id"
+                    ),
+                    {"org": current.org_id, "lead": lead_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if not rows:
+            return {"data": []}
+        async with tenant_transaction(identity(request).engine, current.org_id, current.member_id) as identity_connection:
+            emails = (
+                await identity_connection.execute(
+                    text(
+                        "SELECT m.id,u.email FROM crm.organization_memberships m "
+                        "JOIN crm.app_users u ON u.id=m.user_id "
+                        "WHERE m.org_id=:org AND m.id=ANY(CAST(:members AS uuid[]))"
+                    ),
+                    {"org": current.org_id, "members": [row["id"] for row in rows]},
+                )
+            ).mappings().all()
+        email_by_id = {row["id"]: row["email"] for row in emails}
+        return {"data": [{**dict(row), "email": email_by_id.get(row["id"])} for row in rows]}
 
 
 @router.put("/leads/{lead_id}/access/{membership_id}")

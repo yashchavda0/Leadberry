@@ -41,10 +41,11 @@ export function getLeadColumns(customFields: LeadCustomField[] = []): { key: Lea
   return [...LEAD_COLUMNS, ...customFields.filter(field => field.is_active).map(field => ({ key: `custom:${field.field_key}` as const, label: field.label }))];
 }
 
-export default function LeadsTable({ leads, columns, customFields, onArchive, onRestore, busyId, offset = 0, canArchive = false, canRestore = false }: {
+export default function LeadsTable({ leads, columns, customFields, onArchive, onRestore, busyId, offset = 0, canArchive = false, canRestore = false, returnTo, onOpenLead, selected, onSelect }: {
   customFields?: LeadCustomField[];
   leads: Lead[]; columns?: string[]; onArchive?: (lead: Lead) => void; onRestore?: (lead: Lead) => void;
-  busyId?: string | null; offset?: number; canArchive?: boolean; canRestore?: boolean;
+  busyId?: string | null; offset?: number; canArchive?: boolean; canRestore?: boolean; returnTo?: string; onOpenLead?: () => void;
+  selected?: Record<string, number>; onSelect?: (leads: Lead[], checked: boolean) => void;
 }) {
   const [sort, setSort] = useState<SortState | null>(null);
   if (!leads.length) return <div className="empty-state"><h3>No leads to display</h3><p className="muted">Create a lead or adjust your filters. Only leads within your data scope are shown.</p></div>;
@@ -60,7 +61,9 @@ export default function LeadsTable({ leads, columns, customFields, onArchive, on
       ? { key, direction: current.direction === "asc" ? "desc" : "asc" }
       : { key, direction: "asc" });
   }
-  return <ScrollArea className="leads-table-area" direction="both" label="Leads table"><table className="leads-table"><thead><tr><th scope="col">Sr. No.</th>{visible.map(column => {
+  const selectable = leads.filter(lead => !lead.archived_at);
+  const selectedOnPage = selectable.filter(lead => selected?.[lead.id] !== undefined).length;
+  return <ScrollArea className="leads-table-area" direction="both" label="Leads table"><table className="leads-table"><thead><tr>{onSelect && <th scope="col"><input type="checkbox" aria-label="Select all active leads on this page" disabled={!selectable.length} checked={selectable.length > 0 && selectedOnPage === selectable.length} ref={element => { if (element) element.indeterminate = selectedOnPage > 0 && selectedOnPage < selectable.length; }} onChange={event => onSelect(selectable, event.target.checked)} /></th>}<th scope="col">Sr. No.</th>{visible.map(column => {
     const direction = sort?.key === column.key ? sort.direction : undefined;
     return <th scope="col" key={column.key} aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}>
       <button type="button" className="lead-sort-button" aria-label={`Sort by ${column.label}`} onClick={() => toggleSort(column.key)}>
@@ -68,11 +71,11 @@ export default function LeadsTable({ leads, columns, customFields, onArchive, on
       </button>
     </th>;
   })}{hasActions && <th scope="col" className="lead-actions-col">Actions</th>}</tr></thead><tbody>
-    {sortedLeads.map((lead, index) => <tr key={lead.id}><td className="lead-index">{offset + index + 1}</td>{visible.map(column => <td className={`lead-cell-${column.key}`} key={column.key}>{renderCell(column.key, lead)}</td>)}{hasActions && <td className="lead-actions-col"><div className="actions lead-row-actions">
-      <Tip label={`View ${lead.name}`}><Link className="btn lead-icon-button" href={`/leads/${lead.id}`} aria-label={`View ${lead.name}`}><Icon name="external" /></Link></Tip>
+    {sortedLeads.map((lead, index) => { const href = `/leads/${encodeURIComponent(lead.id)}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`; return <tr key={lead.id}>{onSelect && <td><input type="checkbox" aria-label={`Select ${lead.name}`} disabled={Boolean(lead.archived_at)} checked={selected?.[lead.id] !== undefined} onChange={event => onSelect([lead], event.target.checked)} /></td>}<td className="lead-index">{offset + index + 1}</td>{visible.map(column => <td className={`lead-cell-${column.key}`} key={column.key}>{renderCell(column.key, lead, href, onOpenLead)}</td>)}{hasActions && <td className="lead-actions-col"><div className="actions lead-row-actions">
+      <Tip label={`View ${lead.name}`}><Link className="btn lead-icon-button" href={href} onClick={onOpenLead} aria-label={`View ${lead.name}`}><Icon name="external" /></Link></Tip>
       {!lead.archived_at && canArchive && onArchive && <Tip label={`Archive ${lead.name}`} disabled={busyId === lead.id}><button className="btn lead-icon-button" aria-label={`Archive ${lead.name}`} disabled={busyId === lead.id} onClick={() => onArchive(lead)}><Icon name="history" /></button></Tip>}
       {lead.archived_at && canRestore && onRestore && <Tip label={`Restore ${lead.name}`} disabled={busyId === lead.id}><button className="btn lead-icon-button" aria-label={`Restore ${lead.name}`} disabled={busyId === lead.id} onClick={() => onRestore(lead)}><Icon name="refresh" /></button></Tip>}
-    </div></td>}</tr>)}
+    </div></td>}</tr>; })}
   </tbody></table></ScrollArea>;
 }
 
@@ -117,14 +120,14 @@ function compareLeadValues(column: LeadColumn, first: string | number | boolean 
   return textCollator.compare(String(first), String(second));
 }
 
-function renderCell(column: LeadColumn, lead: Lead) {
+function renderCell(column: LeadColumn, lead: Lead, href: string, onOpenLead?: () => void) {
   if (column.startsWith("custom:")) {
     if (lead.pii_redacted) return <span className="muted">Restricted</span>;
     const value = lead.custom_fields[column.slice(7)];
     return value === null || value === undefined || value === "" ? "-" : typeof value === "boolean" ? value ? "Yes" : "No" : String(value);
   }
   switch (column) {
-    case "name": return <Link className="lead-name" href={`/leads/${lead.id}`}>{lead.name}</Link>;
+    case "name": return <Link className="lead-name" href={href} onClick={onOpenLead}>{lead.name}</Link>;
     case "company": return lead.company || "-";
     case "city": return lead.city || "-";
     case "state": return lead.state || "-";

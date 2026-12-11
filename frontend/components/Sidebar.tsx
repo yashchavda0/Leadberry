@@ -8,16 +8,16 @@ import { useSession } from "./Session";
 import { Tip } from "./ui/tip";
 
 export const NAV: { href: string; label: string; permission: string; icon: IconName }[] = [
-  { href: "/", label: "Overview", permission: "dashboard.view", icon: "dashboard" },
-  { href: "/leads", label: "Leads", permission: "leads.view", icon: "target" },
-  { href: "/follow-ups", label: "Follow-ups", permission: "leads.view", icon: "calendar" },
+  { href: "/", label: "Overview", permission: "dashboard.view", icon: "overview" },
+  { href: "/leads", label: "Leads", permission: "leads.view", icon: "contacts" },
+  { href: "/follow-ups", label: "Follow-ups", permission: "leads.view", icon: "followUps" },
   { href: "/users", label: "User management", permission: "users.view", icon: "leads" },
-  { href: "/marketplace", label: "Marketplace", permission: "marketplace.view", icon: "store" },
-  { href: "/intake", label: "Lead intake", permission: "api_keys.manage", icon: "plug" },
-  { href: "/reports", label: "Reports", permission: "reports.view", icon: "chart" },
-  { href: "/settings", label: "Organization", permission: "settings.view", icon: "building" },
-  { href: "/settings/lead-statuses", label: "Lead statuses", permission: "settings.view", icon: "check" },
-  { href: "/settings/lead-fields", label: "Custom fields", permission: "settings.view", icon: "edit" },
+  { href: "/marketplace", label: "Marketplace", permission: "marketplace.view", icon: "marketplace" },
+  { href: "/intake", label: "Lead intake", permission: "api_keys.manage", icon: "intake" },
+  { href: "/reports", label: "Reports", permission: "reports.view", icon: "reports" },
+  { href: "/settings", label: "Organization", permission: "settings.view", icon: "organization" },
+  { href: "/settings/lead-statuses", label: "Lead statuses", permission: "settings.view", icon: "statuses" },
+  { href: "/settings/lead-fields", label: "Custom fields", permission: "settings.view", icon: "customFields" },
 ];
 const STORAGE_KEY = "crm.sidebar-collapsed";
 
@@ -36,7 +36,7 @@ export default function Sidebar() {
   return (
     <aside className={`sidebar${collapsed ? " collapsed" : ""}`}>
       <div className="sidebar-head">
-        <Link href="/" className="brand" aria-label="LeadBerry home"><span className="brand-mark">LB</span><span className="brand-text nav-label">Lead<span>Berry</span></span></Link>
+        <Link href="/" className="brand" aria-label="LeadBerry home"><img className="brand-mark" src="/brand-mark.svg" width="38" height="38" alt="" /><span className="brand-text nav-label"><span className="brand-lead">Lead</span><span className="brand-berry">Berry</span></span></Link>
       </div>
       <span className="nav-section nav-label">Menu</span>
       <nav className="nav" aria-label="Main">

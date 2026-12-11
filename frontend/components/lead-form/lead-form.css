@@ -43,22 +43,24 @@
 .choice-picker-trigger:disabled { opacity: .55; cursor: not-allowed; }
 .choice-picker-trigger:focus-visible { outline: 2px solid #a78bfa; outline-offset: 1px; }
 .choice-picker-trigger span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.choice-picker-popover.ui-popover { width: min(320px, calc(100vw - 24px)); max-width: calc(100vw - 24px); max-height: min(360px, calc(100vh - 24px)); display: grid; gap: 4px; overflow: hidden; padding: 8px; }
+.choice-picker-popover.ui-popover { width: var(--radix-popover-trigger-width, 320px); max-width: 100vw; max-height: min(360px, calc(100vh - 24px)); display: grid; gap: 4px; overflow: hidden; padding: 8px; }
 .choice-picker-search { width: 100%; min-width: 0; min-height: 36px; padding: 6px 9px; }
 .choice-large { min-width: 0; }
-.choice-large .choice-selected-badges { padding: 8px 8px 6px; }
 .choice-picker-group, .choice-picker-group:hover { min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .choice-picker-group .choice-option { cursor: pointer; }
 .choice-picker-group .choice-option input { flex: 0 0 auto; accent-color: var(--primary); }
+.choice-picker-group .choice-option:focus-within { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
+.choice-picker-group .choice-option input:focus-visible { outline: none; }
 .choice-picker-no-results { margin: 0; padding: 10px 8px; color: var(--muted); font-size: 13px; }
 .choice-picker-options { display: grid; gap: 2px; }
 .choice-picker-option { width: 100%; min-width: 0; min-height: 34px; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); padding: 6px 8px; text-align: left; cursor: pointer; }
 .choice-picker-option > span { min-width: 0; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }
-.choice-picker-option:hover, .choice-picker-option:focus-visible { background: #f5f3ff; color: var(--primary-dark); outline: none; }
+.choice-picker-option:hover { background: #f5f3ff; color: var(--primary-dark); }
+.choice-picker-option:focus-visible { background: #f5f3ff; color: var(--primary-dark); outline: 2px solid var(--primary); outline-offset: -2px; }
 .choice-picker-empty { justify-content: flex-start; color: var(--muted); }
 .choice-picker-empty + .scroll-area { margin-top: 2px; }
 .choice-radio-list, .choice-checkbox-list { min-width: 0; border: 0; padding: 0; margin: 0; }
-.choice-radio-list, .choice-checkbox-list { box-shadow: none; }
+.choice-radio-list, .choice-radio-list:hover, .choice-checkbox-list, .choice-checkbox-list:hover { border: 0; box-shadow: none; }
 .choice-option-list { display: grid; gap: 2px; }
 .choice-option-list-radio { display: flex; flex-wrap: wrap; gap: 6px; }
 .choice-option { min-height: 32px; display: flex !important; align-items: center; gap: 7px; border: 1px solid transparent; border-radius: 6px; padding: 5px 8px; line-height: 1.35; }
@@ -66,13 +68,16 @@
 .choice-option span { min-width: 0; overflow-wrap: anywhere; }
 .choice-option:hover { background: #f8fafc; }
 .choice-option.is-selected { border-color: #c4b5fd; background: #f5f3ff; color: var(--primary-dark); }
-.choice-selected-badges { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 8px 6px; min-width: 0; }
+.choice-selected-badges { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 8px; }
 .choice-selected-badge.ui-badge { max-width: 100%; gap: 4px; padding: 3px 4px 3px 9px; border-color: #ddd6fe; background: #f5f3ff; color: var(--primary-dark); text-transform: none; white-space: normal; }
 .choice-selected-badge > span { min-width: 0; overflow-wrap: anywhere; }
 .choice-selected-badge button { display: inline-flex; flex: 0 0 22px; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
 .choice-selected-badge button:hover:not(:disabled) { background: #ddd6fe; }
 .choice-selected-badge button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .choice-selected-badge button:disabled { opacity: .5; cursor: not-allowed; }
+.choice-selected-toggle { align-self: center; padding: 4px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--primary-dark); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.choice-selected-toggle:hover { background: #ede9fe; }
+.choice-selected-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .choice-clear { justify-self: start; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
 .schema-choices label { display: flex; align-items: center; gap: 6px; font-size: 14px; overflow-wrap: anywhere; }
 .schema-choices input { flex: 0 0 auto; accent-color: #147d64; }
@@ -138,6 +143,15 @@
 .form-builder-inspector details summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .form-builder-inspector .check-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .field-options-editor { display: grid; gap: 6px; min-width: 0; }
+.field-changes { display: grid; gap: 12px; max-height: 60vh; overflow-y: auto; min-width: 0; }
+.field-change { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.field-change header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.field-change p { margin: 0; }
+.field-change-options, .field-change-failing { display: grid; gap: 6px; }
+.field-change-option { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 8px; font-size: 14px; overflow-wrap: anywhere; }
+.field-change-failing ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.field-change-failing li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 13px; }
+.field-change-failing code { overflow-wrap: anywhere; }
 .field-options-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; }
 .field-option-list { display: grid; gap: 6px; }
 .field-option-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) 32px; align-items: center; gap: 6px; }

@@ -5,13 +5,14 @@ import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, us
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { ArrowDown, ArrowUp, Eye, Layers, Monitor, Plus, Redo2, Save, Smartphone, Trash2, Undo2, Upload } from "lucide-react";
 import { crm, errorMessage } from "@/lib/crm";
-import { type Answers, duplicateLabelFields, FIELD_TYPES, type FormDraft, type FormField, type FormSchema, identity, isPinned } from "@/lib/lead-form";
+import { type Answers, duplicateLabelFields, FIELD_TYPES, type FieldChangePreview, type FormDraft, type FormField, type FormSchema, identity, isPinned, type OptionMappings } from "@/lib/lead-form";
 import { useSession } from "@/components/Session";
 import { useNotify } from "@/components/Notifications";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import FieldInspector from "./FieldInspector";
+import FieldChangesDialog from "./FieldChangesDialog";
 import SortableItem from "./SortableItem";
 import SectionFields from "./SectionFields";
 
@@ -34,6 +35,8 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
   const [previewValues, setPreviewValues] = useState<Answers>({});
   const [busy, setBusy] = useState(false);
   const [confirmation, setConfirmation] = useState<"publish" | "discard" | null>(null);
+  const [review, setReview] = useState<FieldChangePreview | null>(null);
+  const [mappings, setMappings] = useState<OptionMappings>({});
   const editable = can("settings.manage") && !busy;
   const dirty = JSON.stringify(schema) !== saved;
   const section = schema.sections.find(item => item.id === selectedSection) || schema.sections[0];
@@ -59,6 +62,13 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
       return;
     }
     change({ ...schema, fields });
+  }
+  function retireField(target: FormField) {
+    const dependent = schema.fields.find(item => item.visible_when?.field === identity(target));
+    if (dependent) return notify.warning(`"${dependent.label}" is shown based on this field. Remove that rule first.`);
+    change({ fields: schema.fields.filter(item => identity(item) !== identity(target)), sections: schema.sections.map(item => ({ ...item, fields: item.fields.filter(key => key !== identity(target)) })) });
+    setSelectedField("");
+    notify.info("Field retired in this draft. Publish to hide it; existing lead values are kept.");
   }
   function moveField(key: string, destination: string, target?: string) {
     if (isPinned(key) && destination !== "lead") return;
@@ -135,6 +145,25 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
     setVersion(result.version); setSaved(JSON.stringify(schema));
     return result.version;
   }
+  async function previewChanges(option_mappings: OptionMappings) {
+    return crm<FieldChangePreview>("/lead-form/field-changes/preview", { method: "POST", body: JSON.stringify({ option_mappings }) });
+  }
+  async function startPublish() {
+    setBusy(true);
+    try {
+      if (dirty || !version) await saveDraft();
+      const result = await previewChanges({});
+      setMappings({});
+      if (result.changes.length || result.retiring.length) setReview(result); else setConfirmation("publish");
+    } catch (failure) { notify.error(errorMessage(failure), { title: "Form could not be checked" }); }
+    finally { setBusy(false); }
+  }
+  async function remap(next: OptionMappings) {
+    setMappings(next); setBusy(true);
+    try { setReview(await previewChanges(next)); }
+    catch (failure) { notify.error(errorMessage(failure), { title: "Form could not be checked" }); }
+    finally { setBusy(false); }
+  }
   async function action(type: "save" | "publish" | "discard") {
     setBusy(true);
     try {
@@ -145,8 +174,8 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
       } else {
         const savedVersion = dirty || !version ? await saveDraft() : version;
         if (type === "publish") {
-          const result = await crm<{ version: number; revision: number }>("/lead-form/publish", { method: "POST", body: JSON.stringify({ version: savedVersion }) });
-          setVersion(result.version); setRevision(result.revision);
+          const result = await crm<{ version: number; revision: number }>("/lead-form/publish", { method: "POST", body: JSON.stringify({ version: savedVersion, option_mappings: mappings, retire: review?.retiring.map(item => item.field_key) ?? [] }) });
+          setVersion(result.version); setRevision(result.revision); setReview(null); setMappings({});
         }
       }
       setConfirmation(null); notify.success(type === "publish" ? "Lead form published." : type === "discard" ? "Published layout restored." : "Draft saved.");
@@ -157,9 +186,10 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
     <header className="form-builder-toolbar"><div><h1>Lead form</h1><Badge variant="outline">{dirty ? "Unsaved changes" : "Draft saved"}</Badge><span className="small muted">Live revision {revision}</span></div><div className="actions">
       <Button variant="ghost" size="icon" title="Undo" aria-label="Undo" disabled={!editable || cursor === 0} onClick={() => setCursor(cursor - 1)}><Undo2 size={16} /></Button><Button variant="ghost" size="icon" title="Redo" aria-label="Redo" disabled={!editable || cursor === history.length - 1} onClick={() => setCursor(cursor + 1)}><Redo2 size={16} /></Button>
       <Button variant="outline" onClick={() => setPreview(!preview)} aria-pressed={preview}><Eye size={16} />Preview</Button>
-      {can("settings.manage") && <><Button variant="outline" disabled={!editable || !dirty && Boolean(version)} onClick={() => void action("save")}><Save size={16} />Save draft</Button><Button disabled={!editable} onClick={() => setConfirmation("publish")}><Upload size={16} />Publish</Button></>}
+      {can("settings.manage") && <><Button variant="outline" disabled={!editable || !dirty && Boolean(version)} onClick={() => void action("save")}><Save size={16} />Save draft</Button><Button disabled={!editable} onClick={() => void startPublish()}><Upload size={16} />Publish</Button></>}
     </div></header>
     {confirmation && <ConfirmDialog title={confirmation === "publish" ? "Publish lead form?" : "Discard draft changes?"} message={confirmation === "publish" ? `${schema.sections.length} sections and ${schema.fields.length} fields will become available to all authorized lead users. Existing answers will be preserved.` : "Restore the published layout. Unpublished changes will be lost."} confirmLabel={confirmation === "publish" ? "Publish form" : "Discard changes"} tone="primary" busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => void action(confirmation)} />}
+    {review && <FieldChangesDialog review={review} schema={schema} mappings={mappings} busy={busy} onRemap={mapped => void remap(mapped)} onConfirm={() => void action("publish")} onCancel={() => setReview(null)} />}
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dropped}>
       <div ref={workspaceRef} className={`form-builder-workspace${preview ? " is-preview" : ""}${field ? " has-selected-field" : ""}`} style={preview ? undefined : { "--builder-right": `${rightWidth}px` } as React.CSSProperties}>
         <nav className="form-builder-sections" aria-label="Form sections"><h2><Layers size={16} />Sections</h2>
@@ -189,7 +219,7 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
           </>}
         </main>
         {!preview && <div className="form-builder-resizer form-builder-resizer-right" role="separator" aria-label="Resize field canvas and field settings" aria-orientation="vertical" tabIndex={0} onPointerDown={resizePane} onKeyDown={resizeWithKeyboard} />}
-        {!preview && (field ? <FieldInspector field={field} schema={schema} onChange={updateField} disabled={!editable} /> : <aside className="form-builder-inspector"><h2>Field settings</h2><span className="small muted">No field selected</span></aside>)}
+        {!preview && (field ? <FieldInspector field={field} schema={schema} onChange={updateField} onRetire={retireField} disabled={!editable} /> : <aside className="form-builder-inspector"><h2>Field settings</h2><span className="small muted">No field selected</span></aside>)}
       </div>
     </DndContext>
   </div>;

@@ -386,6 +386,10 @@ const messages: Record<string, string> = {
   owner_required: "Only an organization Owner can perform this action.",
   lead_version_conflict:
     "This lead changed since you opened it. Reload it before saving again.",
+  bulk_assignment_count_changed:
+    "The number of unassigned leads changed. Review the updated count and try again.",
+  bulk_assignment_selection_changed:
+    "A selected lead changed or is no longer available. Refresh the list and select the leads again.",
   lead_not_found:
     "This lead is unavailable or outside your current data scope.",
   lead_archived: "Restore this lead before editing it.",
@@ -416,6 +420,10 @@ const messages: Record<string, string> = {
     "Choose an existing active lead field for this status requirement.",
   custom_field_required_by_status:
     "This field is required by a status and cannot be deactivated.",
+  field_conversion_unresolved:
+    "Some lead values cannot be converted to the new field type. Review them before publishing.",
+  lead_form_existing_fields_required:
+    "A field was removed without being retired. Use Retire field to hide it.",
   database_unavailable: "The database is unavailable. Please retry shortly.",
   email_delivery_unavailable:
     "We couldn't send your verification code. Please try again or contact your administrator.",

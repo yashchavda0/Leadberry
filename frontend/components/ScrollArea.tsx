@@ -9,8 +9,8 @@ type Direction = "y" | "x" | "both";
  * The one scroll container for the app. Vertical lists get a slim thumb, edge fades and a "more below" hint;
  * wide content (tables) scrolls sideways with the same slim themed bar. Cap the height with `maxHeight`.
  */
-export default function ScrollArea({ className = "", label, direction = "y", maxHeight, children }: {
-  className?: string; label: string; direction?: Direction; maxHeight?: string | number; children: React.ReactNode;
+export default function ScrollArea({ className = "", label, direction = "y", maxHeight, focusable = true, children }: {
+  className?: string; label: string; direction?: Direction; maxHeight?: string | number; focusable?: boolean; children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const overlay = direction === "y";
@@ -34,7 +34,7 @@ export default function ScrollArea({ className = "", label, direction = "y", max
     return () => observer.disconnect();
   }, [measure, overlay]);
   return <div className={`scroll-area ${className}`}>
-    <div className="scroll-area-viewport" data-direction={direction} ref={ref} tabIndex={0} role="region" aria-label={label} onScroll={measure} style={maxHeight === undefined ? undefined : { maxHeight }}>{children}</div>
+    <div className="scroll-area-viewport" data-direction={direction} ref={ref} tabIndex={focusable ? 0 : undefined} role="region" aria-label={label} onScroll={measure} style={maxHeight === undefined ? undefined : { maxHeight }}>{children}</div>
     {overlay && state.scrollable && <>
       <span className={`scroll-fade top${state.atStart ? "" : " on"}`} aria-hidden="true" />
       <span className={`scroll-fade bottom${state.atEnd ? "" : " on"}`} aria-hidden="true" />

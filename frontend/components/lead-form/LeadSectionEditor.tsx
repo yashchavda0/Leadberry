@@ -1,14 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { LayoutGrid, Table2 } from "lucide-react";
 import { crm, errorMessage, type Lead } from "@/lib/crm";
 import { type Answers, type PublishedForm, answerPayload, equalAnswer, leadAnswers, validateForm } from "@/lib/lead-form";
 import { useNotify } from "@/components/Notifications";
 import { Button } from "@/components/ui/button";
+import { Tip } from "@/components/ui/tip";
 import SectionFields from "./SectionFields";
 
 export default function LeadSectionEditor({ lead, published, sectionId, readOnly, onSaved }: { lead: Lead; published: PublishedForm; sectionId: string; readOnly: boolean; onSaved: () => void }) {
   const [state, setState] = useState(() => ({ baseline: leadAnswers(lead), draft: leadAnswers(lead), version: lead.row_version }));
+  const [layout, setLayout] = useState<"detail" | "form">("form");
   const [busy, setBusy] = useState(false);
   const root = useRef<HTMLFormElement>(null);
   const notify = useNotify();
@@ -49,8 +52,8 @@ export default function LeadSectionEditor({ lead, published, sectionId, readOnly
     } catch (failure) { notify.error(errorMessage(failure), { title: "Section could not be saved" }); }
     finally { setBusy(false); }
   }
-  return <form ref={root} onSubmit={save} className="lead-schema-editor lead-section-details">
-    <header className="schema-section-header"><h2>{section.label}</h2>{!readOnly && <div className="actions"><span className="small muted" role="status">{sectionDirty ? "Unsaved changes" : ""}</span><Button type="submit" size="sm" disabled={busy || !sectionDirty}>{busy ? "Saving..." : "Save section"}</Button></div>}</header>
-    <div className="lead-section-fields" role="region" aria-label={`${section.label} fields`} tabIndex={0}><SectionFields schema={published.definition} sectionId={section.id} values={state.draft} onChange={draft => setState(current => ({ ...current, draft }))} pii={!lead.pii_redacted} disabled={busy} readOnly={readOnly} detailLayout /></div>
+  return <form ref={root} onSubmit={save} className={`lead-schema-editor${layout === "detail" ? " lead-section-details" : ""}`}>
+    <header className="schema-section-header"><h2>{section.label}</h2><div className="actions"><div className="lead-detail-view-switch" role="group" aria-label={`${section.label} view`}><Tip label="Table view"><button type="button" aria-label="Table view" aria-pressed={layout === "detail"} onClick={() => setLayout("detail")}><Table2 size={16} aria-hidden="true" /></button></Tip><Tip label="Form view"><button type="button" aria-label="Form view" aria-pressed={layout === "form"} onClick={() => setLayout("form")}><LayoutGrid size={16} aria-hidden="true" /></button></Tip></div>{!readOnly && <><span className="small muted" role="status">{sectionDirty ? "Unsaved changes" : ""}</span><Button type="submit" size="sm" disabled={busy || !sectionDirty}>{busy ? "Saving..." : "Save section"}</Button></>}</div></header>
+    <div className={layout === "detail" ? "lead-section-fields" : "lead-form-view-fields"} role="region" aria-label={`${section.label} fields`} tabIndex={0}><SectionFields schema={published.definition} sectionId={section.id} values={state.draft} onChange={draft => setState(current => ({ ...current, draft }))} pii={!lead.pii_redacted} disabled={busy} readOnly={readOnly} detailLayout={layout === "detail"} /></div>
   </form>;
 }

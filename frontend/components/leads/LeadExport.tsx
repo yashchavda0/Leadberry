@@ -12,7 +12,7 @@ export default function LeadExport({ leadId }: { leadId: string }) {
   const { can } = useSession();
   const notify = useNotify();
   const [busy, setBusy] = useState(false);
-  if (!can("leads.view") || !can("leads.export")) return null;
+  if (!can("leads.view") || !can("leads.download")) return null;
 
   async function exportLead(format: "pdf" | "xlsx") {
     setBusy(true);

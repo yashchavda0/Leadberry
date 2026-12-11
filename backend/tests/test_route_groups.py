@@ -58,7 +58,10 @@ GROUPS = {
         "/leads/export": {"get"},
         "/leads/options": {"get"},
         "/leads/assignees": {"get"},
+        "/leads/shareable-users": {"get"},
         "/leads/{lead_id}": {"get", "put"},
+        "/leads/{lead_id}/access": {"get"},
+        "/leads/{lead_id}/access/{membership_id}": {"put", "delete"},
         "/leads/{lead_id}/assignment": {"put"},
         "/leads/{lead_id}/status-history": {"get"},
         "/leads/{lead_id}/status": {"post"},
@@ -142,6 +145,12 @@ def test_all_existing_paths_and_methods_have_exactly_one_group(app):
             assert paths[f"/api/v1{path}"].keys() == methods
             for method in methods:
                 assert paths[f"/api/v1{path}"][method]["tags"] == [group]
+
+
+def test_lead_access_read_routes_are_registered(app):
+    paths = app.openapi()["paths"]
+    for path in ("/leads/shareable-users", "/leads/{lead_id}/access"):
+        assert paths[f"/api/v1{path}"]["get"]["tags"] == ["Leads"]
 
 
 def test_create_and_logout_status_codes_are_preserved(app):

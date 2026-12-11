@@ -219,12 +219,13 @@ bootstrap command; never use the application runtime role. See
 
 ### Leads
 
-| Method    | Path                                                   | Purpose                            |
-| --------- | ------------------------------------------------------ | ---------------------------------- |
-| GET, POST | `/leads`                                               | Filter/list or create scoped leads |
-| GET       | `/leads/options`, `/leads/assignees`                   | Statuses and assignment choices    |
-| GET, PUT  | `/leads/{lead_id}`                                     | Detail or versioned replacement    |
-| POST      | `/leads/{lead_id}/archive`, `/leads/{lead_id}/restore` | Versioned lifecycle actions        |
+| Method    | Path                                                   | Purpose                                       |
+| --------- | ------------------------------------------------------ | --------------------------------------------- |
+| GET, POST | `/leads`                                               | Filter/list or create scoped leads            |
+| GET       | `/leads/options`, `/leads/assignees`                   | Statuses and assignment choices               |
+| GET, PUT  | `/leads/{lead_id}`                                     | Detail or versioned replacement               |
+| GET       | `/leads/{lead_id}/export?format=pdf\|xlsx`             | Download a visible lead with `leads.download` |
+| POST      | `/leads/{lead_id}/archive`, `/leads/{lead_id}/restore` | Versioned lifecycle actions                   |
 
 ### Teams
 
@@ -258,6 +259,9 @@ Lead edits and archive/restore require the current `row_version`; stale writes
 return 409. Updates are full replacement of editable fields. Contact fields are
 preserved for callers lacking `leads.pii.view` and are not returned to them.
 Enquiry/custom fields are also redacted because they can contain contact data.
+Individual PDF/Excel downloads require `leads.download` and `leads.view`, respect
+lead visibility and `leads.pii.view`, and are independent of bulk `leads.export`.
+Existing non-owner roles must be explicitly granted the new permission.
 
 ## Identity and scope rules
 

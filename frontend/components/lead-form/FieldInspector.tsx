@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { FIELD_TYPES, identity, type FormField, type FormSchema } from "@/lib/lead-form";
 import { Field } from "@/components/Ui";
 import { Button } from "@/components/ui/button";
-import { Plus, Trash2 } from "lucide-react";
+import { Archive, Plus, Trash2 } from "lucide-react";
 
 function ChoiceOptions({ field, onChange }: { field: FormField; onChange: (field: FormField) => void }) {
   const [bulkText, setBulkText] = useState(field.options.join("\n"));
@@ -34,7 +34,7 @@ function ChoiceOptions({ field, onChange }: { field: FormField; onChange: (field
   </div>;
 }
 
-export default function FieldInspector({ field, schema, onChange, disabled }: { field: FormField; schema: FormSchema; onChange: (field: FormField) => void; disabled: boolean }) {
+export default function FieldInspector({ field, schema, onChange, onRetire, disabled }: { field: FormField; schema: FormSchema; onChange: (field: FormField) => void; onRetire: (field: FormField) => void; disabled: boolean }) {
   const custom = field.source === "custom";
   const choices = ["select", "radio", "multiselect", "checkboxes"].includes(field.field_type);
   const condition = field.visible_when;
@@ -59,6 +59,7 @@ export default function FieldInspector({ field, schema, onChange, disabled }: { 
             return <input className="input" type={dependency && ["number", "integer"].includes(dependency.field_type) ? "number" : "text"} value={String(condition.value ?? "")} onChange={event => onChange({ ...field, visible_when: { ...condition, value: dependency && ["number", "integer"].includes(dependency.field_type) ? event.target.value === "" ? null : Number(event.target.value) : event.target.value } })} />;
           })()}</Field>}</>}
       </details>}
+      {custom && <Button type="button" variant="outline" onClick={() => onRetire(field)}><Archive size={16} />Retire field</Button>}
     </fieldset>
   </aside>;
 }

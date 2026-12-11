@@ -16,6 +16,7 @@ from .form_schema import (
     field_visible,
     validate_answer,
 )
+from .field_conversion import plan_changes
 from .queries import access
 
 router = APIRouter(prefix="/api/v1", tags=["Lead forms"])
@@ -28,6 +29,18 @@ class FormDraftInput(FormModel):
 
 class FormVersionInput(FormModel):
     version: int = Field(ge=1)
+
+
+OptionMappings = dict[str, dict[str, str | None]]
+
+
+class FormPreviewInput(FormModel):
+    option_mappings: OptionMappings = Field(default_factory=dict, max_length=200)
+
+
+class FormPublishInput(FormVersionInput):
+    option_mappings: OptionMappings = Field(default_factory=dict, max_length=200)
+    retire: list[str] = Field(default_factory=list, max_length=200)
 
 
 async def current_form(connection, org_id, lock=False):
@@ -126,7 +139,14 @@ async def save_draft(body: FormDraftInput, request: Request, user: User):
         return {"version": version}
 
 
-async def sync_definitions(connection, org_id, definition: LeadFormSchema):
+async def sync_definitions(
+    connection,
+    org_id,
+    actor,
+    definition: LeadFormSchema,
+    mappings: OptionMappings,
+    retire: list[str],
+):
     existing = {
         row["field_key"]: row
         for row in (
@@ -140,7 +160,10 @@ async def sync_definitions(connection, org_id, definition: LeadFormSchema):
     }
     custom = [field for field in definition.fields if field.source == "custom"]
     keys = {field.key for field in custom}
-    if any(row["is_active"] and key not in keys for key, row in existing.items()):
+    omitted = {
+        key for key, row in existing.items() if row["is_active"] and key not in keys
+    }
+    if omitted - set(retire):
         raise AccessError(422, "lead_form_existing_fields_required")
     if len({field.label.casefold() for field in custom}) != len(custom):
         raise AccessError(422, "lead_form_duplicate_labels")
@@ -154,23 +177,35 @@ async def sync_definitions(connection, org_id, definition: LeadFormSchema):
             )
         ).scalars()
     )
+    if omitted & required:
+        raise AccessError(409, "custom_field_required_by_status")
     for field in definition.fields:
         if field.key in required and field.visible_when:
             raise AccessError(422, "lead_form_status_field_hidden")
-    for position, field in enumerate(custom):
-        old = existing.get(field.key)
-        if old and (
-            old["field_type"] != field.field_type
-            or not set(old["options"]) <= set(field.options)
-        ):
-            used = await connection.scalar(
+    changes, _ = await plan_changes(connection, org_id, definition, mappings, lock=True)
+    if any(change.failing_count for change in changes):
+        raise AccessError(409, "field_conversion_unresolved")
+    for change in changes:
+        if change.updates:
+            await connection.execute(
                 text(
-                    "SELECT 1 FROM crm.leads WHERE org_id=:org AND custom_fields ? :key LIMIT 1"
+                    "UPDATE crm.leads SET custom_fields=CASE WHEN :remove THEN custom_fields-CAST(:key AS text) "
+                    "ELSE jsonb_set(custom_fields,ARRAY[CAST(:key AS text)],CAST(:value AS jsonb)) END,"
+                    "row_version=row_version+1,updated_at=now() WHERE org_id=:org AND id=:id"
                 ),
-                {"org": org_id, "key": field.key},
+                [
+                    {
+                        "org": org_id,
+                        "id": lead_id,
+                        "key": change.key,
+                        "remove": value is None,
+                        "value": json.dumps(value),
+                    }
+                    for lead_id, value in change.updates
+                ],
             )
-            if used:
-                raise AccessError(409, "custom_field_values_in_use")
+        await audit(connection, org_id, actor, "lead_form.field_converted", None)
+    for position, field in enumerate(custom):
         await connection.execute(
             text(
                 "INSERT INTO crm.lead_custom_fields(org_id,field_key,label,field_type,options,position,is_active) "
@@ -187,10 +222,58 @@ async def sync_definitions(connection, org_id, definition: LeadFormSchema):
                 "position": position,
             },
         )
+    if omitted:
+        await connection.execute(
+            text(
+                "UPDATE crm.lead_custom_fields SET is_active=false,updated_at=now() "
+                "WHERE org_id=:org AND field_key=ANY(:keys)"
+            ),
+            {"org": org_id, "keys": sorted(omitted)},
+        )
+        await audit(connection, org_id, actor, "lead_form.field_retired", None)
+
+
+@router.post("/lead-form/field-changes/preview")
+async def preview_field_changes(body: FormPreviewInput, request: Request, user: User):
+    async with access(request, user, "settings.manage") as (connection, current):
+        row = await connection.scalar(
+            text("SELECT definition FROM crm.lead_form_drafts WHERE org_id=:org"),
+            {"org": current.org_id},
+        )
+        if row is None:
+            raise AccessError(409, "lead_form_version_conflict")
+        changes, retiring = await plan_changes(
+            connection,
+            current.org_id,
+            LeadFormSchema.model_validate(row),
+            body.option_mappings,
+        )
+        return {
+            "changes": [
+                {
+                    "field_key": change.key,
+                    "label": change.label,
+                    "old_type": change.old_type,
+                    "new_type": change.new_type,
+                    "with_values": change.with_values,
+                    "failing_count": change.failing_count,
+                    "failing": change.failing,
+                    "removed_options": [
+                        {"option": option, "count": count}
+                        for option, count in sorted(change.removed_options.items())
+                    ],
+                }
+                for change in changes
+            ],
+            "retiring": [
+                {"field_key": item["field_key"], "label": item["label"]}
+                for item in retiring
+            ],
+        }
 
 
 @router.post("/lead-form/publish")
-async def publish_form(body: FormVersionInput, request: Request, user: User):
+async def publish_form(body: FormPublishInput, request: Request, user: User):
     async with access(request, user, "settings.manage") as (connection, current):
         row = (
             (
@@ -207,7 +290,14 @@ async def publish_form(body: FormVersionInput, request: Request, user: User):
         if not row or row["version"] != body.version:
             raise AccessError(409, "lead_form_version_conflict")
         definition = LeadFormSchema.model_validate(row["definition"])
-        await sync_definitions(connection, current.org_id, definition)
+        await sync_definitions(
+            connection,
+            current.org_id,
+            current.member_id,
+            definition,
+            body.option_mappings,
+            body.retire,
+        )
         revision = row["published_revision"] + 1
         await connection.execute(
             text(

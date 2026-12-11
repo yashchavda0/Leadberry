@@ -45,6 +45,22 @@ export type FormDraft = {
   published_revision: number;
   definition: FormSchema;
 };
+export type FieldChange = {
+  field_key: string;
+  label: string;
+  old_type: FieldType;
+  new_type: FieldType;
+  with_values: number;
+  failing_count: number;
+  failing: { lead_id: string; lead_name: string; value: unknown }[];
+  removed_options: { option: string; count: number }[];
+};
+export type FieldChangePreview = {
+  changes: FieldChange[];
+  retiring: { field_key: string; label: string }[];
+};
+// A null replacement clears the value; a missing option is still unresolved.
+export type OptionMappings = Record<string, Record<string, string | null>>;
 
 export const FIELD_TYPES: Record<FieldType, string> = {
   text: "Short text",
@@ -71,7 +87,9 @@ export const duplicateLabelFields = (fields: FormField[]) => {
     if (!name) continue;
     names.set(name, [...(names.get(name) || []), identity(field)]);
   }
-  return [...names.entries()].filter(([, identities]) => identities.length > 1).map(([name]) => name);
+  return [...names.entries()]
+    .filter(([, identities]) => identities.length > 1)
+    .map(([name]) => name);
 };
 export const isPinned = (key: string) =>
   ["builtin:name", "builtin:phone", "builtin:email"].includes(key);

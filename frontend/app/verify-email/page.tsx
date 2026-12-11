@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Mail } from "lucide-react";
 import { useRouter } from "next/navigation";
 import OrganizationProfileStep from "@/components/OrganizationProfileStep";
 import { useSession } from "@/components/Session";
@@ -48,7 +49,7 @@ export default function VerifyEmailPage() {
   if (!identity) return null;
   return <div className="auth-container verify-page"><form className="card verify-card" onSubmit={confirm}>
     <div className="verify-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></svg>
+      <Mail size={32} strokeWidth={1.8} />
     </div>
     <span className="eyebrow">ONE LAST STEP</span>
     <h1>Verify your email</h1>

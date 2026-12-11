@@ -29,6 +29,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   "leads.assign": "Assign or reassign leads",
   "leads.create": "Create leads",
   "leads.delete": "Delete leads",
+  "leads.download": "Download individual lead details",
   "leads.edit": "Edit leads",
   "leads.export": "Export leads",
   "leads.import": "Import leads",

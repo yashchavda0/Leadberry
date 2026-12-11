@@ -10,6 +10,7 @@ PERMISSIONS = {
     "leads.delete": ("leads", "delete"),
     "leads.import": ("leads", "import"),
     "leads.export": ("leads", "export"),
+    "leads.download": ("leads", "download"),
     "leads.pii.view": ("leads", "pii"),
     "reports.view": ("reports", "view"),
     "reports.export": ("reports", "export"),

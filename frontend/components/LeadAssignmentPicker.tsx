@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { usePaged } from "@/lib/hooks";
 import { Button } from "./ui/button";
-import { ErrorNotice, Loading } from "./Ui";
+import { ErrorNotice, Loading, Pagination } from "./Ui";
 import Icon from "./Icon";
 import ScrollArea from "./ScrollArea";
 
@@ -51,6 +51,7 @@ export default function LeadAssignmentPicker({ path, label, value, onChange, ini
         {!list.loading && !list.error && !list.data?.data.length && <p className="muted">No matches found.</p>}
       </div>
       </ScrollArea>
+      {(list.hasPrevious || list.data?.next_cursor) && <Pagination list={list} />}
     </div>}
   </div>;
 }

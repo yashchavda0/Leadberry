@@ -450,6 +450,16 @@ textarea.lead-attribute-input { resize: vertical; }
 .lead-assignment-combo .lead-assignment-input { width: 100%; min-height: 40px; padding-right: 40px; font-weight: 400; }
 .lead-assignment-toggle { position: absolute; top: 0; right: 0; width: 40px; height: 100%; display: grid; place-items: center; border: 0; background: none; color: var(--muted); cursor: pointer; }
 .lead-assignment-picker .lead-assignment-menu { position: absolute; top: 100%; left: 0; right: 0; z-index: 40; margin-top: 6px; display: grid; padding: 6px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 28px #1e1b4b1f; }
+.lead-assignment-dialog .lead-assignment-picker .lead-assignment-menu { position: static; margin-top: 0; }
+.selected-leads-dialog.ui-dialog { max-height: calc(100dvh - 24px); overflow: hidden; gap: 12px; }
+.selected-leads-dialog > .ui-dialog-header, .selected-leads-dialog > .ui-dialog-footer { flex: 0 0 auto; }
+.selected-leads-dialog .lead-assignment-picker { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.selected-leads-dialog .lead-assignment-combo { flex: 0 0 auto; }
+.selected-leads-dialog .lead-assignment-picker .lead-assignment-menu { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.selected-leads-dialog .lead-assignment-menu > .scroll-area { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.selected-leads-dialog .lead-assignment-menu .scroll-area-viewport { flex: 1 1 auto; min-height: 0; }
+.selected-leads-dialog .lead-assignment-menu .pager { flex: 0 0 auto; }
+.lead-assignment-menu .pager { margin: 0; padding: 8px 4px 2px; }
 .lead-assignment-picker .lead-assignment-options { display: grid; align-content: start; }
 .lead-status-followup.is-hidden { visibility: hidden; }
 .follow-up-datetime { display: grid; gap: 7px; min-width: 0; }

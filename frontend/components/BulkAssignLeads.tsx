@@ -41,7 +41,7 @@ export default function BulkAssignLeads({ onClose, onAssigned }: { onClose: () =
 
   return <>
     <Dialog open onOpenChange={open => { if (!open && !busy && !confirm) onClose(); }}>
-      <DialogContent>
+      <DialogContent className="lead-assignment-dialog">
         <DialogHeader>
           <DialogTitle>Assign unassigned leads</DialogTitle>
           <DialogDescription>Applies to all active leads without an assigned user, regardless of current filters.</DialogDescription>

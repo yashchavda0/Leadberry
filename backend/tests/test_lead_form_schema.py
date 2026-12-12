@@ -1,4 +1,5 @@
 from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -13,8 +14,9 @@ from app.modules.leads.form_schema import (
     field_visible,
     validate_answer,
 )
-from app.modules.leads.routes import apply_status_rules
+from app.modules.leads.routes import apply_status_rules, validate_custom_field_values
 from app.modules.identity.service import AccessError
+from app.modules.leads.forms import validate_form_answers
 
 
 def test_default_form_keeps_empty_and_filled_fields_together():
@@ -102,6 +104,76 @@ def test_choice_fields_reject_more_than_1000_selections():
     field = FormField(source="custom", key="choices", label="Choices", field_type="multiselect", options=options)
     with pytest.raises(ValueError):
         validate_answer(field, selections)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,value", [("radio", "Powder-Free"), ("checkboxes", ["Powder-Free"])])
+async def test_custom_field_validation_accepts_configured_choices(kind, value):
+    result = MagicMock()
+    result.mappings.return_value.all.return_value = [
+        {"field_key": "choice", "label": "Choice", "field_type": kind, "options": ["Powder-Free"]}
+    ]
+    connection = MagicMock()
+    connection.execute = AsyncMock(return_value=result)
+    await validate_custom_field_values(connection, uuid4(), {"choice": value})
+    with pytest.raises(AccessError) as error:
+        await validate_custom_field_values(connection, uuid4(), {"choice": "Other"})
+    assert error.value.code == "invalid_custom_field_value"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "revision,values,expected",
+    [
+        ("2", {"choice": "Powder-Free", "quantity": 5}, None),
+        ("2", {"choice": "Other", "quantity": 5}, "invalid_custom_field_value"),
+        ("2", {"choice": "Powder-Free", "quantity": 2}, "invalid_custom_field_value"),
+        ("2", {"quantity": 5}, "lead_form_required_fields_missing"),
+        ("1", {"choice": "Powder-Free", "quantity": 5}, "lead_form_revision_conflict"),
+    ],
+)
+async def test_published_form_enforces_configured_rules(monkeypatch, revision, values, expected):
+    definition = default_form([]).model_dump()
+    definition["fields"].extend([
+        {"source": "custom", "key": "choice", "label": "Choice", "field_type": "radio", "options": ["Powder-Free"], "required": True},
+        {"source": "custom", "key": "quantity", "label": "Quantity", "field_type": "number", "minimum": 5},
+    ])
+    definition["sections"][0]["fields"].extend(["custom:choice", "custom:quantity"])
+    monkeypatch.setattr(
+        "app.modules.leads.forms.current_form",
+        AsyncMock(return_value={"revision": 2, "definition": definition}),
+    )
+    request = SimpleNamespace(headers={"X-Lead-Form-Revision": revision})
+    answers = {"name": "Buyer", "custom_fields": values}
+    if expected:
+        with pytest.raises(AccessError) as error:
+            await validate_form_answers(None, uuid4(), request, answers)
+        assert error.value.code == expected
+    else:
+        await validate_form_answers(None, uuid4(), request, answers)
+
+
+@pytest.mark.asyncio
+async def test_published_form_required_rule_respects_visibility_and_changed_sections(monkeypatch):
+    definition = default_form([]).model_dump()
+    definition["fields"].extend([
+        {"source": "custom", "key": "show_details", "label": "Show details", "field_type": "boolean"},
+        {"source": "custom", "key": "details", "label": "Details", "required": True,
+         "visible_when": {"field": "custom:show_details", "operator": "equals", "value": True}},
+    ])
+    definition["sections"][0]["fields"].extend(["custom:show_details", "custom:details"])
+    monkeypatch.setattr(
+        "app.modules.leads.forms.current_form",
+        AsyncMock(return_value={"revision": 2, "definition": definition}),
+    )
+    request = SimpleNamespace(headers={"X-Lead-Form-Revision": "2"})
+    hidden = {"name": "Buyer", "custom_fields": {"show_details": False}}
+    await validate_form_answers(None, uuid4(), request, hidden)
+    visible = {"name": "Buyer", "custom_fields": {"show_details": True}}
+    with pytest.raises(AccessError) as error:
+        await validate_form_answers(None, uuid4(), request, visible, hidden)
+    assert error.value.code == "lead_form_required_fields_missing"
+    await validate_form_answers(None, uuid4(), request, visible, visible)
 
 
 @pytest.mark.parametrize("value", [False, 0, "0", ["a"]])

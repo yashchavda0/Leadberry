@@ -58,11 +58,7 @@ GROUPS = {
         "/leads/export": {"get"},
         "/leads/options": {"get"},
         "/leads/assignees": {"get"},
-        "/leads/shareable-users": {"get"},
         "/leads/{lead_id}": {"get", "put"},
-        "/leads/{lead_id}/access": {"get"},
-        "/leads/{lead_id}/access/{membership_id}": {"put", "delete"},
-        "/leads/{lead_id}/assignment": {"put"},
         "/leads/{lead_id}/status-history": {"get"},
         "/leads/{lead_id}/status": {"post"},
         "/leads/{lead_id}/archive": {"post"},
@@ -145,12 +141,6 @@ def test_all_existing_paths_and_methods_have_exactly_one_group(app):
             assert paths[f"/api/v1{path}"].keys() == methods
             for method in methods:
                 assert paths[f"/api/v1{path}"][method]["tags"] == [group]
-
-
-def test_lead_access_read_routes_are_registered(app):
-    paths = app.openapi()["paths"]
-    for path in ("/leads/shareable-users", "/leads/{lead_id}/access"):
-        assert paths[f"/api/v1{path}"]["get"]["tags"] == ["Leads"]
 
 
 def test_create_and_logout_status_codes_are_preserved(app):
@@ -335,9 +325,10 @@ def test_shared_lead_queries_preserve_scope_and_pii_redaction():
     user = Principal(
         uuid4(), uuid4(), uuid4(), uuid4(), False, frozenset({"leads.view"}), "own"
     )
-    assert "l.assigned_membership_id=:member" in visibility(user)
-    assert "crm.lead_access_grants" in visibility(user)
-    assert "assigned_membership_id IS NULL" not in visibility(user)
+    assert (
+        "l.assigned_membership_id=:member OR l.assigned_membership_id IS NULL"
+        in visibility(user)
+    )
     assert "NULL::text AS phone" in fields(user)
     assert "true AS pii_redacted" in fields(user)
     team_user = Principal(
@@ -350,8 +341,6 @@ def test_shared_lead_queries_preserve_scope_and_pii_redaction():
         "team",
     )
     assert "crm.team_memberships" in visibility(team_user)
-    assert "crm.lead_access_grants" in visibility(team_user)
-    assert "assigned_membership_id IS NULL" not in visibility(team_user)
     owner = Principal(
         user.org_id,
         user.member_id,
@@ -364,123 +353,6 @@ def test_shared_lead_queries_preserve_scope_and_pii_redaction():
     assert visibility(owner) == "TRUE"
     assert "l.phone,l.email" in fields(owner)
     assert "false AS pii_redacted" in fields(owner)
-
-
-@pytest.mark.parametrize("permissions,allowed", [
-    ({"leads.view", "leads.share", "users.manage"}, True),
-    ({"leads.view", "leads.share"}, False),
-    ({"leads.view", "users.manage"}, False),
-    ({"leads.share", "users.manage"}, False),
-])
-def test_lead_sharing_requires_lead_and_user_administration(permissions, allowed):
-    from app.modules.identity.service import AccessError
-    from app.modules.leads.routes import require_share_manager
-
-    user = Principal(uuid4(), uuid4(), uuid4(), uuid4(), False, frozenset(permissions), "own")
-    if allowed:
-        require_share_manager(user)
-    else:
-        with pytest.raises(AccessError) as error:
-            require_share_manager(user)
-        assert error.value.status == 403
-
-
-@pytest.mark.asyncio
-async def test_deactivation_disables_member_and_revokes_sessions(monkeypatch):
-    from app.modules.identity import access as identity_access
-    from app.modules.identity.schemas import MembershipUpdate
-
-    owner = Principal(uuid4(), uuid4(), uuid4(), uuid4(), True, frozenset({"users.manage"}), "all")
-    target = uuid4()
-    result = SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: {"is_owner": False, "status": "active", "has_session": True}))
-    connection = SimpleNamespace(execute=AsyncMock(return_value=result))
-
-    @asynccontextmanager
-    async def transaction(*args):
-        yield connection
-
-    monkeypatch.setattr(identity_access, "tenant_transaction", transaction)
-    monkeypatch.setattr(identity_access, "authorize_mutation", AsyncMock(return_value=owner))
-    monkeypatch.setattr(identity_access, "bump_access", AsyncMock())
-    monkeypatch.setattr(identity_access, "audit", AsyncMock())
-    await identity_access.update_membership(object(), owner, target, MembershipUpdate(status="disabled"), deactivate_only=True)
-    statements = [str(call.args[0]) for call in connection.execute.await_args_list]
-    assert any("SET status=:status" in statement for statement in statements)
-    assert any(call.args[1].get("status") == "disabled" for call in connection.execute.await_args_list if len(call.args) > 1)
-    assert any("UPDATE crm.auth_sessions SET revoked_at=now()" in statement for statement in statements)
-    identity_access.audit.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-async def test_deletion_retains_membership_and_revokes_sessions(monkeypatch):
-    from app.modules.identity import access as identity_access
-    from app.modules.identity.schemas import MembershipUpdate
-
-    owner = Principal(uuid4(), uuid4(), uuid4(), uuid4(), True, frozenset({"users.manage"}), "all")
-    target = uuid4()
-    result = SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: {"is_owner": False, "status": "active", "has_session": True}))
-    connection = SimpleNamespace(execute=AsyncMock(return_value=result))
-
-    @asynccontextmanager
-    async def transaction(*args):
-        yield connection
-
-    monkeypatch.setattr(identity_access, "tenant_transaction", transaction)
-    monkeypatch.setattr(identity_access, "authorize_mutation", AsyncMock(return_value=owner))
-    monkeypatch.setattr(identity_access, "bump_access", AsyncMock())
-    monkeypatch.setattr(identity_access, "audit", AsyncMock())
-    await identity_access.update_membership(object(), owner, target, MembershipUpdate(status="disabled"), delete_only=True)
-    statements = [str(call.args[0]) for call in connection.execute.await_args_list]
-    assert any("UPDATE crm.organization_memberships SET status=:status" in statement for statement in statements)
-    assert any(call.args[1].get("status") == "deleted" for call in connection.execute.await_args_list if len(call.args) > 1)
-    assert any("UPDATE crm.auth_sessions SET revoked_at=now()" in statement for statement in statements)
-    assert not any("DELETE FROM crm.organization_memberships" in statement for statement in statements)
-    assert identity_access.audit.await_args.args[3] == "membership.deleted"
-
-
-@pytest.mark.asyncio
-async def test_deleted_membership_cannot_be_reactivated(monkeypatch):
-    from app.modules.identity import access as identity_access
-    from app.modules.identity.schemas import MembershipUpdate
-    from app.modules.identity.service import AccessError
-
-    owner = Principal(uuid4(), uuid4(), uuid4(), uuid4(), True, frozenset({"users.manage"}), "all")
-    result = SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: {"is_owner": False, "status": "deleted", "has_session": True}))
-    connection = SimpleNamespace(execute=AsyncMock(return_value=result))
-
-    @asynccontextmanager
-    async def transaction(*args):
-        yield connection
-
-    monkeypatch.setattr(identity_access, "tenant_transaction", transaction)
-    monkeypatch.setattr(identity_access, "authorize_mutation", AsyncMock(return_value=owner))
-    with pytest.raises(AccessError) as error:
-        await identity_access.update_membership(object(), owner, uuid4(), MembershipUpdate(status="active"))
-    assert error.value.code == "membership_deleted"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("self_target,expected", [(True, "cannot_deactivate_self"), (False, "last_owner_required")])
-async def test_deactivation_protects_active_owner(monkeypatch, self_target, expected):
-    from app.modules.identity import access as identity_access
-    from app.modules.identity.schemas import MembershipUpdate
-    from app.modules.identity.service import AccessError
-
-    owner = Principal(uuid4(), uuid4(), uuid4(), uuid4(), True, frozenset({"users.manage"}), "all")
-    target = owner.member_id if self_target else uuid4()
-    result = SimpleNamespace(mappings=lambda: SimpleNamespace(first=lambda: {"is_owner": True, "status": "active", "has_session": True}))
-    connection = SimpleNamespace(execute=AsyncMock(return_value=result), scalar=AsyncMock(return_value=1))
-
-    @asynccontextmanager
-    async def transaction(*args):
-        yield connection
-
-    monkeypatch.setattr(identity_access, "tenant_transaction", transaction)
-    monkeypatch.setattr(identity_access, "authorize_mutation", AsyncMock(return_value=owner))
-    with pytest.raises(AccessError) as error:
-        await identity_access.update_membership(object(), owner, target, MembershipUpdate(status="disabled"), deactivate_only=True)
-    assert error.value.code == expected
-    assert not any("UPDATE crm.organization_memberships" in str(call.args[0]) for call in connection.execute.await_args_list)
 
 
 def test_organization_schema_remains_strict():

@@ -25,6 +25,7 @@ from .schemas import (
     VersionInput,
 )
 from .configuration import BUILTIN_FIELDS
+from .matching import classify_contact, queue_enquiry_review, record_new_enquiry
 
 router = APIRouter(prefix="/api/v1", tags=["Leads"])
 
@@ -742,6 +743,69 @@ async def status_history(lead_id: UUID, request: Request, user: User):
         return {"data": [dict(row) for row in rows]}
 
 
+@router.get("/leads/{lead_id}/enquiries")
+async def lead_enquiries(lead_id: UUID, request: Request, user: User):
+    async with access(request, user, "leads.view") as (connection, current):
+        await get_lead(connection, current, lead_id)
+        rows = (
+            (
+                await connection.execute(
+                    text("""
+                    SELECT id,product,enquiry,source_provider,
+                           received_at,created_at,reviewed_at,reviewed_by
+                    FROM crm.lead_enquiries
+                    WHERE org_id=:org AND lead_id=:lead
+                    ORDER BY received_at DESC,created_at DESC,id DESC
+                    LIMIT 100
+                """),
+                    {"org": current.org_id, "lead": lead_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        pii = "leads.pii.view" in current.permissions
+        return {
+            "data": [
+                dict(row) if pii else {**dict(row), "enquiry": None} for row in rows
+            ]
+        }
+
+
+@router.post("/leads/{lead_id}/enquiries/{enquiry_id}/review")
+async def review_lead_enquiry(
+    lead_id: UUID, enquiry_id: UUID, request: Request, user: User
+):
+    async with access(request, user, "leads.edit") as (connection, current):
+        if "leads.view" not in current.permissions:
+            raise AccessError(403, "permission_denied")
+        await get_lead(connection, current, lead_id)
+        updated = await connection.scalar(
+            text("""
+                UPDATE crm.lead_enquiries
+                SET reviewed_at=COALESCE(reviewed_at,now()),reviewed_by=:member
+                WHERE org_id=:org AND lead_id=:lead AND id=:enquiry
+                RETURNING id
+            """),
+            {
+                "org": current.org_id,
+                "member": current.member_id,
+                "lead": lead_id,
+                "enquiry": enquiry_id,
+            },
+        )
+        if not updated:
+            raise AccessError(404, "lead_enquiry_not_found")
+        await audit(
+            connection,
+            current.org_id,
+            current.member_id,
+            "lead.enquiry_reviewed",
+            lead_id,
+        )
+        return {"id": str(updated), "reviewed": True}
+
+
 @router.post("/leads/{lead_id}/status")
 async def change_status(
     lead_id: UUID, body: LeadStatusChange, request: Request, user: User
@@ -863,6 +927,57 @@ async def create(body: LeadInput, request: Request, user: User):
             (body.phone, body.email, body.address, body.enquiry, body.custom_fields)
         ):
             raise AccessError(403, "pii_permission_required")
+        classification = await classify_contact(
+            connection, current.org_id, body.phone, str(body.email or "")
+        )
+        if classification["kind"] == "match":
+            enquiry_id = await record_new_enquiry(
+                connection,
+                current.org_id,
+                classification["lead_id"],
+                product=body.product,
+                enquiry=body.enquiry,
+                source_provider=body.source_provider,
+            )
+            await audit(
+                connection,
+                current.org_id,
+                current.member_id,
+                "lead.returning_enquiry_created",
+                classification["lead_id"],
+            )
+            payload = await get_lead(connection, current, classification["lead_id"])
+            payload.update(created=False, returning=True, enquiry_id=str(enquiry_id))
+            return payload
+        if classification["kind"] == "review":
+            review_id = await queue_enquiry_review(
+                connection,
+                current.org_id,
+                channel="manual",
+                values={
+                    **body.model_dump(
+                        mode="json",
+                        exclude={"status_id", "assigned_membership_id", "team_id"},
+                    ),
+                    "source_provider": body.source_provider,
+                },
+                reason=classification["reason"] or "ambiguous",
+                lead_id=classification["lead_id"],
+                membership_id=current.member_id,
+            )
+            await audit(
+                connection,
+                current.org_id,
+                current.member_id,
+                "lead.returning_enquiry_review",
+                review_id,
+            )
+            return {
+                "id": str(review_id),
+                "created": False,
+                "needs_review": True,
+                "review_id": str(review_id),
+            }
         if (
             body.assigned_membership_id not in (None, current.member_id) or body.team_id
         ) and "leads.assign" not in current.permissions:

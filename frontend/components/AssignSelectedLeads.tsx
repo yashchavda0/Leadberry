@@ -32,7 +32,7 @@ export default function AssignSelectedLeads({ selected, onClose, onAssigned }: {
     <Dialog open onOpenChange={open => { if (!open && !busy && !confirm) onClose(); }}>
       <DialogContent className="lead-assignment-dialog selected-leads-dialog">
         <DialogHeader><DialogTitle>Assign selected leads</DialogTitle><DialogDescription>Assign {leads.length.toLocaleString()} selected leads to a team. Existing user assignments remain unchanged.</DialogDescription></DialogHeader>
-        <LeadAssignmentPicker path="/teams" label="Team" value={team} emptyLabel="Choose team" onChange={(id, name) => { setTeam(id); setTeamName(name); }} />
+        <LeadAssignmentPicker path="/teams" label="Team" value={team} emptyLabel="Choose team" allowEmpty={false} onChange={(id, name) => { setTeam(id); setTeamName(name); }} />
         <DialogFooter><Button variant="outline" onClick={onClose}>Cancel</Button><Button disabled={!team || busy} onClick={() => setConfirm(true)}>Review assignment</Button></DialogFooter>
       </DialogContent>
     </Dialog>

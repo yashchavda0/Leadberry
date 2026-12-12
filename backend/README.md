@@ -219,13 +219,13 @@ bootstrap command; never use the application runtime role. See
 
 ### Leads
 
-| Method    | Path                                                   | Purpose                                       |
-| --------- | ------------------------------------------------------ | --------------------------------------------- |
-| GET, POST | `/leads`                                               | Filter/list or create scoped leads            |
-| GET       | `/leads/options`, `/leads/assignees`                   | Statuses and assignment choices               |
-| GET, PUT  | `/leads/{lead_id}`                                     | Detail or versioned replacement               |
-| GET       | `/leads/{lead_id}/export?format=pdf\|xlsx`             | Download a visible lead with `leads.download` |
-| POST      | `/leads/{lead_id}/archive`, `/leads/{lead_id}/restore` | Versioned lifecycle actions                   |
+| Method    | Path                                                   | Purpose                            |
+| --------- | ------------------------------------------------------ | ---------------------------------- |
+| GET, POST | `/leads`                                               | Filter/list or create scoped leads |
+| GET       | `/leads/options`, `/leads/assignees`                   | Statuses and assignment choices    |
+| GET, PUT  | `/leads/{lead_id}`                                     | Detail or versioned replacement    |
+| GET       | `/leads/{lead_id}/export?format=pdf\|xlsx`              | Download a visible lead with `leads.download` |
+| POST      | `/leads/{lead_id}/archive`, `/leads/{lead_id}/restore` | Versioned lifecycle actions        |
 
 ### Teams
 

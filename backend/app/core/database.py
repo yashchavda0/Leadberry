@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 
 from .settings import Settings
 
-SCHEMA_REVISION = "0032_lead_enquiries"
+SCHEMA_REVISION = "0034_intake_review_receipts"
 
 
 def create_database_engine(settings: Settings) -> AsyncEngine:

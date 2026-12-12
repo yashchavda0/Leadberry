@@ -71,7 +71,10 @@ def to_boolean(value) -> bool:
 
 
 def convert_value(
-    new: FormField, value, mapping: dict[str, str | None] | None = None, old_type: str = "text"
+    new: FormField,
+    value,
+    mapping: dict[str, str | None] | None = None,
+    old_type: str = "text",
 ):
     """Return the stored value for the new field definition, or raise Unconvertible."""
     if old_type in MULTI_TYPES and isinstance(value, str):
@@ -135,7 +138,9 @@ async def plan_changes(
             )
         ).mappings()
     }
-    custom = {field.key: field for field in definition.fields if field.source == "custom"}
+    custom = {
+        field.key: field for field in definition.fields if field.source == "custom"
+    }
     changes: list[FieldChange] = []
     for key, new in custom.items():
         old = existing.get(key)
@@ -160,10 +165,16 @@ async def plan_changes(
             change.with_values += 1
             value = row["value"]
             if old["field_type"] in CHOICE_TYPES:
-                options = value.split(",") if isinstance(value, str) and old["field_type"] in MULTI_TYPES else value
+                options = (
+                    value.split(",")
+                    if isinstance(value, str) and old["field_type"] in MULTI_TYPES
+                    else value
+                )
                 for option in options if isinstance(options, list) else [options]:
                     if option not in new.options:
-                        change.removed_options[option] = change.removed_options.get(option, 0) + 1
+                        change.removed_options[option] = (
+                            change.removed_options.get(option, 0) + 1
+                        )
             try:
                 converted = convert_value(new, value, mapping, old["field_type"])
             except Unconvertible:

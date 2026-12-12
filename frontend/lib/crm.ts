@@ -291,6 +291,9 @@ export type Lead = {
   received_at: string;
   updated_at: string;
   pii_redacted: boolean;
+  enquiry_count?: number;
+  pending_enquiry_count?: number;
+  latest_enquiry_at?: string | null;
 };
 export type Dashboard = {
   total: number;

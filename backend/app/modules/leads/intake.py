@@ -13,10 +13,16 @@ from sqlalchemy import text
 from ...core.unit_of_work import UnitOfWork
 from ..identity.dependencies import User
 from ..identity.schemas import Input
-from ..identity.service import AccessError, audit, effective_access, organization_access_mode
+from ..identity.service import (
+    AccessError,
+    audit,
+    effective_access,
+    organization_access_mode,
+)
 from .queries import access
 from .assignment_rules import route_new_lead
 from .routes import apply_status_rules
+from .matching import classify_contact, queue_enquiry_review, record_new_enquiry
 from ...core.phone import normalize_phone
 
 router = APIRouter(prefix="/api/v1/intake", tags=["Website intake"])
@@ -236,7 +242,7 @@ async def submit_lead(
             (
                 await connection.execute(
                     text(
-                        "SELECT lead_id,payload_hash FROM crm.intake_receipts WHERE org_id=:org AND key_id=:key AND idempotency_key=:idempotency"
+                        "SELECT lead_id,review_id,payload_hash FROM crm.intake_receipts WHERE org_id=:org AND key_id=:key AND idempotency_key=:idempotency"
                     ),
                     {"org": org_id, "key": key_id, "idempotency": idempotency_key},
                 )
@@ -248,7 +254,14 @@ async def submit_lead(
             if not hmac.compare_digest(bytes(receipt["payload_hash"]), payload_hash):
                 raise AccessError(409, "idempotency_conflict")
             response.status_code = 200
-            return {"id": receipt["lead_id"], "created": False}
+            if receipt["lead_id"]:
+                return {"id": receipt["lead_id"], "created": False}
+            return {
+                "id": receipt["review_id"],
+                "created": False,
+                "needs_review": True,
+                "review_id": receipt["review_id"],
+            }
         status_id = await connection.scalar(
             text(
                 "SELECT id FROM crm.lead_statuses WHERE org_id=:org AND is_default AND is_active"
@@ -258,6 +271,79 @@ async def submit_lead(
         if not status_id:
             raise AccessError(409, "default_status_unavailable")
         values = body.model_dump(mode="json")
+        classification = await classify_contact(
+            connection,
+            org_id,
+            values.get("phone") or "",
+            str(values.get("email") or ""),
+        )
+        if classification["kind"] == "match":
+            lead_id = classification["lead_id"]
+            enquiry_id = await record_new_enquiry(
+                connection,
+                org_id,
+                lead_id,
+                product=values.get("product") or "",
+                enquiry=values.get("enquiry") or "",
+                source_provider="website",
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO crm.intake_receipts(org_id,key_id,idempotency_key,payload_hash,lead_id,review_id) VALUES(:org,:key,:idempotency,:hash,:lead,NULL)"
+                ),
+                {
+                    "org": org_id,
+                    "key": key_id,
+                    "idempotency": idempotency_key,
+                    "hash": payload_hash,
+                    "lead": lead_id,
+                },
+            )
+            await audit(
+                connection, org_id, key["created_by"], "intake.returning_lead", lead_id
+            )
+            return {
+                "id": lead_id,
+                "created": False,
+                "returning": True,
+                "enquiry_id": str(enquiry_id),
+            }
+        if classification["kind"] == "review":
+            review_id = await queue_enquiry_review(
+                connection,
+                org_id,
+                channel="website",
+                values={**values, "source_provider": "website"},
+                reason=classification["reason"] or "ambiguous",
+                lead_id=classification["lead_id"],
+                membership_id=key["created_by"],
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO crm.intake_receipts(org_id,key_id,idempotency_key,payload_hash,lead_id,review_id) VALUES(:org,:key,:idempotency,:hash,NULL,:review)"
+                ),
+                {
+                    "org": org_id,
+                    "key": key_id,
+                    "idempotency": idempotency_key,
+                    "hash": payload_hash,
+                    "review": review_id,
+                },
+            )
+            await audit(
+                connection,
+                org_id,
+                key["created_by"],
+                "intake.returning_lead_review",
+                review_id,
+            )
+            response.status_code = 201
+            return {
+                "id": str(review_id),
+                "created": False,
+                "needs_review": True,
+                "review_id": str(review_id),
+            }
         values.update(
             org=org_id,
             member=key["created_by"],

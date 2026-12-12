@@ -26,13 +26,23 @@ def upgrade() -> None:
             FOREIGN KEY(org_id,reviewed_by) REFERENCES crm.organization_memberships(org_id,id)
         )
     """)
-    op.execute("CREATE INDEX lead_enquiries_recent ON crm.lead_enquiries(org_id,lead_id,received_at DESC,id DESC)")
-    op.execute("CREATE INDEX leads_match_phone ON crm.leads(org_id,crm.repeat_phone_key(phone))")
-    op.execute("CREATE INDEX leads_match_email ON crm.leads(org_id,lower(btrim(email)))")
+    op.execute(
+        "CREATE INDEX lead_enquiries_recent ON crm.lead_enquiries(org_id,lead_id,received_at DESC,id DESC)"
+    )
+    op.execute(
+        "CREATE INDEX leads_match_phone ON crm.leads(org_id,crm.repeat_phone_key(phone))"
+    )
+    op.execute(
+        "CREATE INDEX leads_match_email ON crm.leads(org_id,lower(btrim(email)))"
+    )
     op.execute("ALTER TABLE crm.lead_enquiries ENABLE ROW LEVEL SECURITY")
     op.execute("ALTER TABLE crm.lead_enquiries FORCE ROW LEVEL SECURITY")
-    op.execute("CREATE POLICY tenant_boundary ON crm.lead_enquiries USING(org_id=crm.current_org_id()) WITH CHECK(org_id=crm.current_org_id())")
-    op.execute("CREATE TRIGGER immutable_org BEFORE UPDATE ON crm.lead_enquiries FOR EACH ROW EXECUTE FUNCTION crm.prevent_tenant_reparenting()")
+    op.execute(
+        "CREATE POLICY tenant_boundary ON crm.lead_enquiries USING(org_id=crm.current_org_id()) WITH CHECK(org_id=crm.current_org_id())"
+    )
+    op.execute(
+        "CREATE TRIGGER immutable_org BEFORE UPDATE ON crm.lead_enquiries FOR EACH ROW EXECUTE FUNCTION crm.prevent_tenant_reparenting()"
+    )
     op.execute("""
         DO $$
         DECLARE tenant record;
@@ -56,7 +66,9 @@ def upgrade() -> None:
             RETURN NEW;
         END $$
     """)
-    op.execute("CREATE TRIGGER leads_initial_enquiry AFTER INSERT ON crm.leads FOR EACH ROW EXECUTE FUNCTION crm.record_initial_lead_enquiry()")
+    op.execute(
+        "CREATE TRIGGER leads_initial_enquiry AFTER INSERT ON crm.leads FOR EACH ROW EXECUTE FUNCTION crm.record_initial_lead_enquiry()"
+    )
 
 
 def downgrade() -> None:

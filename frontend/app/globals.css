@@ -223,6 +223,10 @@ h3 { font-size: 15px; }
 .leads-table .lead-cell-name { min-width: 190px; max-width: 300px; overflow-wrap: anywhere; }
 .leads-table .lead-cell-email, .leads-table .lead-cell-company, .leads-table .lead-cell-source_record_id { max-width: 240px; overflow-wrap: anywhere; }
 .leads-table .lead-name { display: inline-block; font-weight: 600; line-height: 1.4; }
+.leads-table .lead-name-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.leads-table .lead-repeat-badge, .leads-table .lead-new-enquiry-badge { display: inline-flex; align-items: center; min-height: 20px; padding: 2px 6px; border-radius: 6px; font-size: 11px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.leads-table .lead-repeat-badge { color: #5b4b8a; background: #f1eef8; }
+.leads-table .lead-new-enquiry-badge { color: #9a3412; background: #fff1e8; }
 .leads-table .lead-actions-col { position: sticky; right: 0; width: 80px; min-width: 80px; padding: 8px; background: #fff; border-left: 1px solid var(--border); box-shadow: -7px 0 8px -8px #17203330; white-space: nowrap; z-index: 2; }
 .leads-table thead .lead-actions-col { z-index: 4; background: #f8fafc; }
 .leads-table tbody tr:nth-child(even) .lead-actions-col { background: #fafbfc; }
@@ -451,7 +455,8 @@ textarea.lead-attribute-input { resize: vertical; }
 .lead-assignment-toggle { position: absolute; top: 0; right: 0; width: 40px; height: 100%; display: grid; place-items: center; border: 0; background: none; color: var(--muted); cursor: pointer; }
 .lead-assignment-picker .lead-assignment-menu { position: absolute; top: 100%; left: 0; right: 0; z-index: 40; margin-top: 6px; display: grid; padding: 6px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 28px #1e1b4b1f; }
 .lead-assignment-dialog .lead-assignment-picker .lead-assignment-menu { position: static; margin-top: 0; }
-.selected-leads-dialog.ui-dialog { max-height: calc(100dvh - 24px); overflow: hidden; gap: 12px; }
+.selected-leads-dialog.ui-dialog { max-height: calc(100dvh - 24px); overflow: hidden; gap: 8px; padding: 16px; }
+.selected-leads-dialog .ui-dialog-description { font-size: 13px; line-height: 1.35; }
 .selected-leads-dialog > .ui-dialog-header, .selected-leads-dialog > .ui-dialog-footer { flex: 0 0 auto; }
 .selected-leads-dialog .lead-assignment-picker { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .selected-leads-dialog .lead-assignment-combo { flex: 0 0 auto; }
@@ -459,6 +464,13 @@ textarea.lead-attribute-input { resize: vertical; }
 .selected-leads-dialog .lead-assignment-menu > .scroll-area { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 .selected-leads-dialog .lead-assignment-menu .scroll-area-viewport { flex: 1 1 auto; min-height: 0; }
 .selected-leads-dialog .lead-assignment-menu .pager { flex: 0 0 auto; }
+.selected-leads-dialog .lead-assignment-option { padding: 8px 10px; }
+.selected-leads-dialog .lead-assignment-menu .pager { padding: 4px 2px 0; }
+@media (max-height: 320px) {
+  .selected-leads-dialog.ui-dialog { overflow-y: auto; }
+  .selected-leads-dialog .lead-assignment-picker, .selected-leads-dialog .lead-assignment-picker .lead-assignment-menu, .selected-leads-dialog .lead-assignment-menu > .scroll-area { flex: none; }
+  .selected-leads-dialog .lead-assignment-menu .scroll-area-viewport { flex: initial; }
+}
 .lead-assignment-menu .pager { margin: 0; padding: 8px 4px 2px; }
 .lead-assignment-picker .lead-assignment-options { display: grid; align-content: start; }
 .lead-status-followup.is-hidden { visibility: hidden; }

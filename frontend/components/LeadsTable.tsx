@@ -127,7 +127,7 @@ function renderCell(column: LeadColumn, lead: Lead, href: string, onOpenLead?: (
     return value === null || value === undefined || value === "" ? "-" : typeof value === "boolean" ? value ? "Yes" : "No" : String(value);
   }
   switch (column) {
-    case "name": return <Link className="lead-name" href={href} onClick={onOpenLead}>{lead.name}</Link>;
+    case "name": return <div className="lead-name-wrap"><Link className="lead-name" href={href} onClick={onOpenLead}>{lead.name}</Link>{(lead.enquiry_count ?? 0) > 1 && <span className="lead-repeat-badge">Returning · {lead.enquiry_count}</span>}{(lead.pending_enquiry_count ?? 0) > 0 && <span className="lead-new-enquiry-badge">New enquiry</span>}</div>;
     case "company": return lead.company || "-";
     case "city": return lead.city || "-";
     case "state": return lead.state || "-";

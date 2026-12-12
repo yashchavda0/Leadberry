@@ -61,6 +61,162 @@ def create_role(client, name, parent=None, permissions=None):
     return response.json()["id"]
 
 
+def test_initial_lead_enquiry_snapshot_and_tenant_isolation(owner):
+    from sqlalchemy import text
+
+    identity = owner.get("/api/v1/auth/me").json()
+
+    async def verify_owner_email():
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": identity["user_id"]},
+            )
+
+    owner.portal.call(verify_owner_email)
+    created = owner.post(
+        "/api/v1/leads",
+        json={
+            "name": "Buyer",
+            "product": "First product",
+            "enquiry": "First requirement",
+        },
+    )
+    assert created.status_code == 201, created.text
+    lead = created.json()
+
+    async def snapshots(org):
+        async with owner.app.state.database_engine.begin() as connection:
+            await connection.execute(
+                text("SELECT set_config('app.org_id', :org, true)"), {"org": str(org)}
+            )
+            return (
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT product,enquiry,source_provider,reviewed_at FROM crm.lead_enquiries WHERE lead_id=:lead"
+                        ),
+                        {"lead": lead["id"]},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+
+    rows = owner.portal.call(snapshots, identity["organization_id"])
+    assert len(rows) == 1
+    assert rows[0]["product"] == "First product"
+    assert rows[0]["enquiry"] == "First requirement"
+    assert rows[0]["source_provider"] == "manual"
+    assert rows[0]["reviewed_at"] is not None
+    assert owner.portal.call(snapshots, uuid4()) == []
+
+
+def test_returning_lead_contact_matching(owner):
+    from sqlalchemy import text
+
+    from app.core.database import tenant_transaction
+    from app.modules.leads.matching import match_contact
+
+    identity = owner.get("/api/v1/auth/me").json()
+
+    async def verify_owner_email():
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": identity["user_id"]},
+            )
+
+    owner.portal.call(verify_owner_email)
+    first = owner.post("/api/v1/leads", json={"name": "First", "phone": "9876543210"})
+    second = owner.post(
+        "/api/v1/leads", json={"name": "Second", "email": "buyer@example.com"}
+    )
+    assert first.status_code == second.status_code == 201
+
+    async def matches(org, phone, email):
+        async with tenant_transaction(
+            owner.app.state.database_engine, UUID(str(org))
+        ) as connection:
+            return await match_contact(connection, UUID(str(org)), phone, email)
+
+    org = identity["organization_id"]
+    phone_match = owner.portal.call(matches, org, "+91 98765 43210", "")
+    assert [str(row["id"]) for row in phone_match] == [first.json()["id"]]
+    email_match = owner.portal.call(matches, org, "", "  BUYER@EXAMPLE.COM  ")
+    assert [str(row["id"]) for row in email_match] == [second.json()["id"]]
+    conflict = owner.portal.call(matches, org, "9876543210", "buyer@example.com")
+    assert {str(row["id"]) for row in conflict} == {
+        first.json()["id"],
+        second.json()["id"],
+    }
+    assert owner.portal.call(matches, org, "123", "") == []
+    assert owner.portal.call(matches, uuid4(), "9876543210", "buyer@example.com") == []
+
+
+def test_manual_returning_lead_keeps_owner_and_status(owner):
+    from sqlalchemy import text
+
+    identity = owner.get("/api/v1/auth/me").json()
+
+    async def verify_owner_email():
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": identity["user_id"]},
+            )
+
+    owner.portal.call(verify_owner_email)
+    first = owner.post(
+        "/api/v1/leads",
+        json={
+            "name": "Repeat Buyer",
+            "phone": "9876543210",
+            "product": "First",
+            "enquiry": "First requirement",
+        },
+    )
+    assert first.status_code == 201, first.text
+
+    second = owner.post(
+        "/api/v1/leads",
+        json={
+            "name": "Changed name",
+            "phone": "+91 98765 43210",
+            "product": "Second",
+            "enquiry": "Second requirement",
+        },
+    )
+    assert second.status_code == 201, second.text
+    assert second.json()["id"] == first.json()["id"]
+    assert second.json()["returning"] is True
+
+    async def history():
+        async with owner.app.state.database_engine.begin() as connection:
+            await connection.execute(
+                text("SELECT set_config('app.org_id', :org, true)"),
+                {"org": identity["organization_id"]},
+            )
+            return (
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT product,enquiry,reviewed_at FROM crm.lead_enquiries WHERE lead_id=:lead ORDER BY created_at,id"
+                        ),
+                        {"lead": first.json()["id"]},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+
+    rows = owner.portal.call(history)
+    assert len(rows) == 2
+    assert rows[0]["enquiry"] == "First requirement"
+    assert rows[1]["enquiry"] == "Second requirement"
+    assert rows[1]["reviewed_at"] is None
+
+
 def test_website_intake_key_idempotency_and_revocation(owner, monkeypatch):
     monkeypatch.setattr(
         "app.modules.leads.intake.secrets.token_urlsafe", lambda _: "_" + "a" * 42
@@ -1061,7 +1217,12 @@ def test_lead_visibility_assignment_team_and_individual_grants(owner):
         assert agent.get("/api/v1/leads/export").status_code == 200
         granted = owner.put(
             f"/api/v1/memberships/{member}",
-            json={"status": "active", "role_ids": [role], "permission_overrides": {"leads.download": True, "leads.export": False}, "landing_page": "/leads"},
+            json={
+                "status": "active",
+                "role_ids": [role],
+                "permission_overrides": {"leads.download": True, "leads.export": False},
+                "landing_page": "/leads",
+            },
         )
         assert granted.status_code == 200, granted.text
         assert agent.get("/api/v1/leads/export").status_code == 403
@@ -1112,7 +1273,12 @@ def test_lead_visibility_assignment_team_and_individual_grants(owner):
         assert agent.get("/api/v1/leads/export").status_code == 200
         restored = owner.put(
             f"/api/v1/memberships/{member}",
-            json={"status": "active", "role_ids": [role], "permission_overrides": {"leads.download": True}, "landing_page": "/leads"},
+            json={
+                "status": "active",
+                "role_ids": [role],
+                "permission_overrides": {"leads.download": True},
+                "landing_page": "/leads",
+            },
         )
         assert restored.status_code == 200, restored.text
         for lead in (unassigned, team_lead, shared):
@@ -1122,13 +1288,28 @@ def test_lead_visibility_assignment_team_and_individual_grants(owner):
         candidates = owner.get("/api/v1/leads/shareable-users", params={"q": "Scoped"})
         assert candidates.status_code == 200, candidates.text
         assert member in {str(item["id"]) for item in candidates.json()["data"]}
-        by_email = owner.get("/api/v1/leads/shareable-users", params={"q": scoped_email.upper()})
+        by_email = owner.get(
+            "/api/v1/leads/shareable-users", params={"q": scoped_email.upper()}
+        )
         assert by_email.status_code == 200, by_email.text
-        assert any(str(item["id"]) == member and item["email"] == scoped_email for item in by_email.json()["data"])
-        assert owner.get("/api/v1/leads/shareable-users", params={"q": "No such member"}).json()["data"] == []
-        first_page = owner.get("/api/v1/leads/shareable-users", params={"limit": 1}).json()
+        assert any(
+            str(item["id"]) == member and item["email"] == scoped_email
+            for item in by_email.json()["data"]
+        )
+        assert (
+            owner.get(
+                "/api/v1/leads/shareable-users", params={"q": "No such member"}
+            ).json()["data"]
+            == []
+        )
+        first_page = owner.get(
+            "/api/v1/leads/shareable-users", params={"limit": 1}
+        ).json()
         assert first_page["next_cursor"]
-        second_page = owner.get("/api/v1/leads/shareable-users", params={"limit": 1, "after": first_page["next_cursor"]}).json()
+        second_page = owner.get(
+            "/api/v1/leads/shareable-users",
+            params={"limit": 1, "after": first_page["next_cursor"]},
+        ).json()
         assert first_page["data"][0]["id"] != second_page["data"][0]["id"]
         assert owner.get(f"/api/v1/leads/{uuid4()}/access").status_code == 404
         assert owner.get(f"/api/v1/leads/{shared}/access").json()["data"] == []
@@ -1137,7 +1318,10 @@ def test_lead_visibility_assignment_team_and_individual_grants(owner):
         access_list = owner.get(f"/api/v1/leads/{shared}/access")
         assert access_list.status_code == 200, access_list.text
         assert member in {str(item["id"]) for item in access_list.json()["data"]}
-        assert any(str(item["id"]) == member and item["email"] == scoped_email for item in access_list.json()["data"])
+        assert any(
+            str(item["id"]) == member and item["email"] == scoped_email
+            for item in access_list.json()["data"]
+        )
         assert agent.get(f"/api/v1/leads/{shared}").status_code == 200
         assert (
             agent.put(

@@ -1,7 +1,6 @@
 import base64
 import binascii
 import json
-import math
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -15,6 +14,8 @@ from ..identity.dependencies import User, identity
 from ..identity.schemas import Input
 from ..identity.service import AccessError, Principal, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
+from .form_schema import FormField, validate_answer
+from .forms import validate_form_answers
 from .queries import JOINS, access, fields, lead_payload, visibility
 from .schemas import (
     LeadAssignmentInput,
@@ -142,7 +143,7 @@ async def validate_custom_field_values(
         (
             await connection.execute(
                 text(
-                    "SELECT field_key,field_type,options FROM crm.lead_custom_fields WHERE org_id=:org AND is_active"
+                    "SELECT field_key,label,field_type,options FROM crm.lead_custom_fields WHERE org_id=:org AND is_active"
                 ),
                 {"org": org_id},
             )
@@ -159,29 +160,17 @@ async def validate_custom_field_values(
             raise AccessError(422, "unknown_custom_field")
         if value is None:
             continue
-        field_type = definition["field_type"]
-        options = definition["options"]
-        valid = (
-            isinstance(value, str)
-            if field_type == "text"
-            else (
-                isinstance(value, (int, float))
-                and not isinstance(value, bool)
-                and math.isfinite(value)
-                if field_type == "number"
-                else (
-                    isinstance(value, bool)
-                    if field_type == "boolean"
-                    else (
-                        isinstance(value, str) and value in options
-                        if field_type == "select"
-                        else False
-                    )
-                )
+        try:
+            field = FormField(
+                source="custom",
+                key=key,
+                label=definition["label"],
+                field_type=definition["field_type"],
+                options=definition["options"],
             )
-        )
-        if not valid:
-            raise AccessError(422, "invalid_custom_field_value")
+            validate_answer(field, value)
+        except ValueError:
+            raise AccessError(422, "invalid_custom_field_value") from None
 
 
 async def apply_status_rules(
@@ -190,6 +179,7 @@ async def apply_status_rules(
     status_id: UUID,
     values: dict,
     previous_status_id: UUID | None,
+    previous_values: dict | None = None,
 ) -> None:
     entering = previous_status_id != status_id
     rule = None
@@ -226,10 +216,20 @@ async def apply_status_rules(
         .all()
     )
     custom = values.get("custom_fields") or {}
+    previous_custom = (previous_values or {}).get("custom_fields") or {}
     missing = [
         key
         for key in required
         if not has_value(values.get(key) if key in BUILTIN_FIELDS else custom.get(key))
+        and (
+            entering
+            or previous_values is None
+            or has_value(
+                previous_values.get(key)
+                if key in BUILTIN_FIELDS
+                else previous_custom.get(key)
+            )
+        )
     ]
     if missing:
         raise AccessError(422, "lead_required_fields_missing")
@@ -422,7 +422,9 @@ async def shareable_users(
 ):
     async with access(request, user, "leads.share") as (connection, current):
         require_share_manager(current)
-        async with tenant_transaction(identity(request).engine, current.org_id, current.member_id) as identity_connection:
+        async with tenant_transaction(
+            identity(request).engine, current.org_id, current.member_id
+        ) as identity_connection:
             rows = (
                 (
                     await identity_connection.execute(
@@ -433,7 +435,12 @@ async def shareable_users(
                             "AND (strpos(lower(m.display_name),lower(:q))>0 OR strpos(lower(u.email),lower(:q))>0) "
                             "AND (CAST(:after AS uuid) IS NULL OR m.id>:after) ORDER BY m.id LIMIT :limit"
                         ),
-                        {"org": current.org_id, "after": after, "limit": limit + 1, "q": q.strip()},
+                        {
+                            "org": current.org_id,
+                            "after": after,
+                            "limit": limit + 1,
+                            "q": q.strip(),
+                        },
                     )
                 )
                 .mappings()
@@ -446,7 +453,9 @@ async def shareable_users(
 
 
 @router.post("/leads/bulk-assignment/selected")
-async def assign_selected_team(body: SelectedTeamAssignment, request: Request, user: User):
+async def assign_selected_team(
+    body: SelectedTeamAssignment, request: Request, user: User
+):
     async with access(request, user, "leads.assign") as (connection, current):
         if "leads.view" not in current.permissions or current.data_scope != "all":
             raise AccessError(403, "permission_denied")
@@ -454,22 +463,43 @@ async def assign_selected_team(body: SelectedTeamAssignment, request: Request, u
         if len(versions) != len(body.leads):
             raise AccessError(422, "invalid_selection")
         team = await connection.scalar(
-            text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"),
+            text(
+                "SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"
+            ),
             {"org": current.org_id, "team": body.team_id},
         )
         if not team:
             raise AccessError(422, "invalid_team")
-        rows = (await connection.execute(
-            text("SELECT id,row_version,archived_at FROM crm.leads WHERE org_id=:org AND id=ANY(:ids) ORDER BY id FOR UPDATE"),
-            {"org": current.org_id, "ids": list(versions)},
-        )).mappings().all()
-        if len(rows) != len(versions) or any(row["archived_at"] is not None or row["row_version"] != versions[row["id"]] for row in rows):
+        rows = (
+            (
+                await connection.execute(
+                    text(
+                        "SELECT id,row_version,archived_at FROM crm.leads WHERE org_id=:org AND id=ANY(:ids) ORDER BY id FOR UPDATE"
+                    ),
+                    {"org": current.org_id, "ids": list(versions)},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if len(rows) != len(versions) or any(
+            row["archived_at"] is not None or row["row_version"] != versions[row["id"]]
+            for row in rows
+        ):
             raise AccessError(409, "bulk_assignment_selection_changed")
         await connection.execute(
-            text("UPDATE crm.leads SET team_id=:team,row_version=row_version+1,updated_at=now() WHERE org_id=:org AND id=ANY(:ids)"),
+            text(
+                "UPDATE crm.leads SET team_id=:team,row_version=row_version+1,updated_at=now() WHERE org_id=:org AND id=ANY(:ids)"
+            ),
             {"org": current.org_id, "ids": list(versions), "team": body.team_id},
         )
-        await audit(connection, current.org_id, current.member_id, "lead.bulk_assigned", body.team_id)
+        await audit(
+            connection,
+            current.org_id,
+            current.member_id,
+            "lead.bulk_assigned",
+            body.team_id,
+        )
         return {"count": len(rows)}
 
 
@@ -479,14 +509,18 @@ async def unassigned_count(request: Request, user: User):
         if "leads.view" not in current.permissions or current.data_scope != "all":
             raise AccessError(403, "permission_denied")
         count = await connection.scalar(
-            text("SELECT count(*) FROM crm.leads WHERE org_id=:org AND archived_at IS NULL AND assigned_membership_id IS NULL"),
+            text(
+                "SELECT count(*) FROM crm.leads WHERE org_id=:org AND archived_at IS NULL AND assigned_membership_id IS NULL"
+            ),
             {"org": current.org_id},
         )
         return {"count": count}
 
 
 @router.post("/leads/bulk-assignment/unassigned")
-async def bulk_assign_unassigned(body: BulkAssignmentInput, request: Request, user: User):
+async def bulk_assign_unassigned(
+    body: BulkAssignmentInput, request: Request, user: User
+):
     async with access(request, user, "leads.assign") as (connection, current):
         if "leads.view" not in current.permissions or current.data_scope != "all":
             raise AccessError(403, "permission_denied")
@@ -499,25 +533,33 @@ async def bulk_assign_unassigned(body: BulkAssignmentInput, request: Request, us
         await validate_assignment_references(connection, current, body)
         members = []
         if body.mode == "round_robin":
-            members = list((await connection.scalars(
-                text(
-                    "SELECT m.id FROM crm.team_memberships tm "
-                    "JOIN crm.organization_memberships m ON m.org_id=tm.org_id AND m.id=tm.membership_id "
-                    "WHERE tm.org_id=:org AND tm.team_id=:team AND m.status='active' AND (m.is_owner OR COALESCE("
-                    "(SELECT x.allowed AND p.is_delegable FROM crm.membership_permission_overrides x "
-                    "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id AND x.membership_id=m.id AND x.permission_code='leads.view'),"
-                    "EXISTS(SELECT 1 FROM crm.membership_roles mr JOIN crm.roles r ON r.org_id=mr.org_id AND r.id=mr.role_id AND r.is_active "
-                    "JOIN crm.role_permissions rp ON rp.org_id=r.org_id AND rp.role_id=r.id AND rp.permission_code='leads.view' "
-                    "WHERE mr.org_id=m.org_id AND mr.membership_id=m.id))) ORDER BY m.id"
-                ),
-                {"org": current.org_id, "team": body.team_id},
-            )).all())
+            members = list(
+                (
+                    await connection.scalars(
+                        text(
+                            "SELECT m.id FROM crm.team_memberships tm "
+                            "JOIN crm.organization_memberships m ON m.org_id=tm.org_id AND m.id=tm.membership_id "
+                            "WHERE tm.org_id=:org AND tm.team_id=:team AND m.status='active' AND (m.is_owner OR COALESCE("
+                            "(SELECT x.allowed AND p.is_delegable FROM crm.membership_permission_overrides x "
+                            "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id AND x.membership_id=m.id AND x.permission_code='leads.view'),"
+                            "EXISTS(SELECT 1 FROM crm.membership_roles mr JOIN crm.roles r ON r.org_id=mr.org_id AND r.id=mr.role_id AND r.is_active "
+                            "JOIN crm.role_permissions rp ON rp.org_id=r.org_id AND rp.role_id=r.id AND rp.permission_code='leads.view' "
+                            "WHERE mr.org_id=m.org_id AND mr.membership_id=m.id))) ORDER BY m.id"
+                        ),
+                        {"org": current.org_id, "team": body.team_id},
+                    )
+                ).all()
+            )
             if not members:
                 raise AccessError(422, "status_assignment_pool_empty")
-        rows = (await connection.scalars(
-            text("SELECT id FROM crm.leads WHERE org_id=:org AND archived_at IS NULL AND assigned_membership_id IS NULL ORDER BY id FOR UPDATE"),
-            {"org": current.org_id},
-        )).all()
+        rows = (
+            await connection.scalars(
+                text(
+                    "SELECT id FROM crm.leads WHERE org_id=:org AND archived_at IS NULL AND assigned_membership_id IS NULL ORDER BY id FOR UPDATE"
+                ),
+                {"org": current.org_id},
+            )
+        ).all()
         if len(rows) != body.expected_count:
             raise AccessError(409, "bulk_assignment_count_changed")
         if rows:
@@ -530,14 +572,33 @@ async def bulk_assign_unassigned(body: BulkAssignmentInput, request: Request, us
                         "WHERE org_id=:org AND id=ANY(:ids)) ranked "
                         "WHERE l.org_id=:org AND l.id=ranked.id AND l.assigned_membership_id IS NULL"
                     ),
-                    {"org": current.org_id, "ids": list(rows), "team": body.team_id, "members": members, "member_count": len(members)},
+                    {
+                        "org": current.org_id,
+                        "ids": list(rows),
+                        "team": body.team_id,
+                        "members": members,
+                        "member_count": len(members),
+                    },
                 )
             else:
                 await connection.execute(
-                    text("UPDATE crm.leads SET assigned_membership_id=:assignee,team_id=:team,row_version=row_version+1,updated_at=now() WHERE org_id=:org AND id=ANY(:ids) AND assigned_membership_id IS NULL"),
-                    {"org": current.org_id, "ids": list(rows), "team": body.team_id, "assignee": body.assigned_membership_id},
+                    text(
+                        "UPDATE crm.leads SET assigned_membership_id=:assignee,team_id=:team,row_version=row_version+1,updated_at=now() WHERE org_id=:org AND id=ANY(:ids) AND assigned_membership_id IS NULL"
+                    ),
+                    {
+                        "org": current.org_id,
+                        "ids": list(rows),
+                        "team": body.team_id,
+                        "assignee": body.assigned_membership_id,
+                    },
                 )
-            await audit(connection, current.org_id, current.member_id, "lead.bulk_assigned", None)
+            await audit(
+                connection,
+                current.org_id,
+                current.member_id,
+                "lead.bulk_assigned",
+                None,
+            )
         return {"count": len(rows)}
 
 
@@ -568,19 +629,27 @@ async def lead_access(lead_id: UUID, request: Request, user: User):
         )
         if not rows:
             return {"data": []}
-        async with tenant_transaction(identity(request).engine, current.org_id, current.member_id) as identity_connection:
+        async with tenant_transaction(
+            identity(request).engine, current.org_id, current.member_id
+        ) as identity_connection:
             emails = (
-                await identity_connection.execute(
-                    text(
-                        "SELECT m.id,u.email FROM crm.organization_memberships m "
-                        "JOIN crm.app_users u ON u.id=m.user_id "
-                        "WHERE m.org_id=:org AND m.id=ANY(CAST(:members AS uuid[]))"
-                    ),
-                    {"org": current.org_id, "members": [row["id"] for row in rows]},
+                (
+                    await identity_connection.execute(
+                        text(
+                            "SELECT m.id,u.email FROM crm.organization_memberships m "
+                            "JOIN crm.app_users u ON u.id=m.user_id "
+                            "WHERE m.org_id=:org AND m.id=ANY(CAST(:members AS uuid[]))"
+                        ),
+                        {"org": current.org_id, "members": [row["id"] for row in rows]},
+                    )
                 )
-            ).mappings().all()
+                .mappings()
+                .all()
+            )
         email_by_id = {row["id"]: row["email"] for row in emails}
-        return {"data": [{**dict(row), "email": email_by_id.get(row["id"])} for row in rows]}
+        return {
+            "data": [{**dict(row), "email": email_by_id.get(row["id"])} for row in rows]
+        }
 
 
 @router.put("/leads/{lead_id}/access/{membership_id}")
@@ -823,6 +892,7 @@ async def create(body: LeadInput, request: Request, user: User):
         await validate_custom_field_values(
             connection, current.org_id, values["custom_fields"]
         )
+        await validate_form_answers(connection, current.org_id, request, values)
         assigned_member = body.assigned_membership_id
         if (
             "leads.assign" not in current.permissions
@@ -932,6 +1002,7 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
         else:
             hidden = set()
         previous_custom = existing["custom_fields"]
+        previous_values = dict(existing)
         if "leads.pii.view" not in current.permissions:
             stored = (
                 (
@@ -953,11 +1024,20 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
                 custom_fields=stored["custom_fields"],
             )
             previous_custom = stored["custom_fields"]
+            previous_values.update(stored)
         await validate_custom_field_values(
             connection, current.org_id, values["custom_fields"], previous_custom
         )
+        await validate_form_answers(
+            connection, current.org_id, request, values, previous_values
+        )
         await apply_status_rules(
-            connection, current.org_id, status, values, existing["status_id"]
+            connection,
+            current.org_id,
+            status,
+            values,
+            existing["status_id"],
+            previous_values,
         )
         values.update(
             org=current.org_id,

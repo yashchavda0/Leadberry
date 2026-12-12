@@ -178,9 +178,7 @@ export function answerPayload(values: Answers, pii: boolean, lead?: Lead) {
       if (!key.startsWith("custom:")) continue;
       if (!hasAnswer(value)) delete custom[key.slice(7)];
       else
-        custom[key.slice(7)] = Array.isArray(value)
-          ? value.join(",")
-          : typeof value === "string"
+        custom[key.slice(7)] = typeof value === "string"
             ? value.trim()
             : value;
     }

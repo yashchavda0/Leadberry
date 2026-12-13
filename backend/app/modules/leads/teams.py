@@ -26,7 +26,8 @@ async def teams(
                 await connection.execute(
                     text(
                         "SELECT t.id,t.name,t.is_active,COALESCE(array_agg(tm.membership_id) "
-                        "FILTER(WHERE tm.membership_id IS NOT NULL),ARRAY[]::uuid[]) AS membership_ids "
+                        "FILTER(WHERE tm.membership_id IS NOT NULL),ARRAY[]::uuid[]) AS membership_ids, "
+                        "COALESCE(array_agg(tm.membership_id) FILTER(WHERE tm.routing_enabled),ARRAY[]::uuid[]) AS routing_membership_ids "
                         "FROM crm.teams t LEFT JOIN crm.team_memberships tm ON tm.org_id=t.org_id AND tm.team_id=t.id "
                         "WHERE t.org_id=:org AND (CAST(:after AS uuid) IS NULL OR t.id>:after) "
                         "AND strpos(lower(t.name),lower(:q))>0 "
@@ -129,12 +130,15 @@ async def save_team(
             text("DELETE FROM crm.team_memberships WHERE org_id=:org AND team_id=:id"),
             {"org": user.org_id, "id": team_id},
         )
+        routing_ids = set(body.membership_ids if body.routing_membership_ids is None else body.routing_membership_ids)
+        routing_ids &= set(body.membership_ids)
         for member in set(body.membership_ids):
             await connection.execute(
                 text(
-                    "INSERT INTO crm.team_memberships(org_id,team_id,membership_id) VALUES(:org,:team,:member)"
+                    "INSERT INTO crm.team_memberships(org_id,team_id,membership_id,routing_enabled) "
+                    "VALUES(:org,:team,:member,:routing_enabled)"
                 ),
-                {"org": user.org_id, "team": team_id, "member": member},
+                {"org": user.org_id, "team": team_id, "member": member, "routing_enabled": member in routing_ids},
             )
         await audit(connection, user.org_id, user.member_id, "team.updated", team_id)
         return {"id": team_id}

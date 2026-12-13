@@ -54,13 +54,15 @@ export default function LeadCreateForm() {
     setBusy(true);
     try {
       const another = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "another";
-      const result = await crm<{ id: string }>("/leads", { method: "POST", headers: { "X-Lead-Form-Revision": String(published.data.revision) }, body: JSON.stringify({
+      const result = await crm<{ id: string; created: boolean; returning?: boolean; needs_review?: boolean }>("/leads", { method: "POST", headers: { "X-Lead-Form-Revision": String(published.data.revision) }, body: JSON.stringify({
         ...answerPayload(values, pii), status_id: selectedStatusId || null,
         assigned_membership_id: can("leads.assign") ? assignee || null : identity?.membership_id || null,
         team_id: can("leads.assign") ? team || null : null, source_provider: source,
         next_follow_up_at: followUp ? new Date(followUp).toISOString() : null,
       }) });
-      notify.success("Lead created.");
+      if (result.needs_review) notify.warning("Enquiry queued for review.");
+      else if (result.returning) notify.success("Returning lead: new enquiry recorded.");
+      else notify.success("Lead created.");
       if (another) { setValues({}); setSectionId("lead"); setStatusId(""); setTeam(""); setSource("manual"); setFollowUp(""); setAssignee(identity?.membership_id || ""); }
       else { setValues({}); router.push(`/leads/${result.id}`); }
     } catch (failure) { notify.error(errorMessage(failure), { title: "Lead could not be created" }); }

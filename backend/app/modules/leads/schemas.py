@@ -98,3 +98,4 @@ class TeamInput(Input):
     name: str = Field(min_length=1, max_length=100)
     is_active: bool = True
     membership_ids: list[UUID] = Field(default_factory=list, max_length=200)
+    routing_membership_ids: list[UUID] | None = Field(default=None, max_length=200)

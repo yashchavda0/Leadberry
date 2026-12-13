@@ -154,67 +154,124 @@ def test_returning_lead_contact_matching(owner):
     assert owner.portal.call(matches, uuid4(), "9876543210", "buyer@example.com") == []
 
 
-def test_manual_returning_lead_keeps_owner_and_status(owner):
+def test_related_leads_preserve_historical_enquiries(owner):
     from sqlalchemy import text
 
     identity = owner.get("/api/v1/auth/me").json()
 
-    async def verify_owner_email():
+    async def insert_leads():
         async with owner.app.state.identity_engine.begin() as connection:
             await connection.execute(
                 text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
                 {"user": identity["user_id"]},
             )
-
-    owner.portal.call(verify_owner_email)
-    first = owner.post(
-        "/api/v1/leads",
-        json={
-            "name": "Repeat Buyer",
-            "phone": "9876543210",
-            "product": "First",
-            "enquiry": "First requirement",
-        },
-    )
-    assert first.status_code == 201, first.text
-
-    second = owner.post(
-        "/api/v1/leads",
-        json={
-            "name": "Changed name",
-            "phone": "+91 98765 43210",
-            "product": "Second",
-            "enquiry": "Second requirement",
-        },
-    )
-    assert second.status_code == 201, second.text
-    assert second.json()["id"] == first.json()["id"]
-    assert second.json()["returning"] is True
-
-    async def history():
         async with owner.app.state.database_engine.begin() as connection:
             await connection.execute(
                 text("SELECT set_config('app.org_id', :org, true)"),
                 {"org": identity["organization_id"]},
             )
-            return (
-                (
-                    await connection.execute(
+            status = await connection.scalar(
+                text(
+                    "SELECT id FROM crm.lead_statuses WHERE org_id=:org AND is_default AND is_active"
+                ),
+                {"org": identity["organization_id"]},
+            )
+            ids = []
+            for email, enquiry in [
+                ("buyer@example.com", "Earlier requirement"),
+                (" BUYER@example.com ", "New requirement"),
+                ("other@example.com", "Unrelated"),
+            ]:
+                ids.append(
+                    await connection.scalar(
                         text(
-                            "SELECT product,enquiry,reviewed_at FROM crm.lead_enquiries WHERE lead_id=:lead ORDER BY created_at,id"
+                            "INSERT INTO crm.leads(org_id,created_by,name,email,enquiry,source_provider,status_id) "
+                            "VALUES(:org,:member,'Buyer',:email,:enquiry,'manual',:status) RETURNING id"
                         ),
-                        {"lead": first.json()["id"]},
+                        {
+                            "org": identity["organization_id"],
+                            "member": identity["membership_id"],
+                            "email": email,
+                            "enquiry": enquiry,
+                            "status": status,
+                        },
                     )
                 )
-                .mappings()
-                .all()
+            return ids
+
+    first, second, unrelated = owner.portal.call(insert_leads)
+    response = owner.get(f"/api/v1/leads/{second}/related")
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()["data"]] == [str(first)]
+    assert response.json()["data"][0]["email_match"] is True
+    assert response.json()["data"][0]["email"] == "buyer@example.com"
+    assert response.json()["data"][0]["enquiry"] == "Earlier requirement"
+    assert response.json()["data"][0]["status"]
+    assert response.json()["data"][0]["status_changed_at"]
+    assert response.json()["data"][0]["source_provider"] == "manual"
+    assert owner.get(f"/api/v1/leads/{unrelated}/related").json()["data"] == []
+    history = owner.get(f"/api/v1/leads/{first}/enquiries")
+    assert history.status_code == 200, history.text
+    assert history.json()["data"][0]["enquiry"] == "Earlier requirement"
+
+    role = create_role(
+        owner, "Related lead reader", permissions=["leads.view", "leads.pii.view"]
+    )
+    invite = owner.post(
+        "/api/v1/invitations",
+        json={
+            "display_name": "Scoped reader",
+            "email": f"{uuid4()}@example.com",
+            "role_ids": [role],
+            "landing_page": "/leads",
+        },
+    )
+    assert invite.status_code == 201, invite.text
+    member = invite.json()["membership_id"]
+
+    async def assign_first():
+        async with owner.app.state.database_engine.begin() as connection:
+            await connection.execute(
+                text("SELECT set_config('app.org_id', :org, true)"),
+                {"org": identity["organization_id"]},
+            )
+            await connection.execute(
+                text(
+                    "UPDATE crm.leads SET assigned_membership_id=:member WHERE org_id=:org AND id=:lead"
+                ),
+                {"org": identity["organization_id"], "member": member, "lead": first},
             )
 
-    rows = owner.portal.call(history)
-    assert len(rows) == 2
-    assert rows[0]["enquiry"] == "First requirement"
-    assert rows[1]["enquiry"] == "Second requirement"
-    assert rows[1]["reviewed_at"] is None
+    owner.portal.call(assign_first)
+    options = (
+        {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    )
+    with TestClient(
+        create_app(owner.app.state.configuration), backend_options=options
+    ) as agent:
+        accepted = agent.post(
+            "/api/v1/auth/accept-invite",
+            json={
+                "invitation_token": invite.json()["invitation_token"],
+                "password": f"test-password-{uuid4()}",
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+
+        async def verify_agent():
+            async with owner.app.state.identity_engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"
+                    ),
+                    {"user": agent.get("/api/v1/auth/me").json()["user_id"]},
+                )
+
+        owner.portal.call(verify_agent)
+        scoped = agent.get(f"/api/v1/leads/{first}/related")
+        assert scoped.status_code == 200, scoped.text
+        assert scoped.json()["data"] == []
+        assert agent.get(f"/api/v1/leads/{second}/related").status_code == 404
 
 
 def test_website_intake_key_idempotency_and_revocation(owner, monkeypatch):
@@ -1213,6 +1270,7 @@ def test_lead_visibility_assignment_team_and_individual_grants(owner):
             "/api/v1/leads", json={"name": "Shared", "assigned_membership_id": None}
         ).json()["id"]
         assert agent.get(f"/api/v1/leads/{own}").status_code == 200
+        assert agent.get(f"/api/v1/leads/{own}/related").status_code == 403
         assert agent.get(f"/api/v1/leads/{own}/export?format=pdf").status_code == 403
         assert agent.get("/api/v1/leads/export").status_code == 200
         granted = owner.put(

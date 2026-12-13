@@ -150,7 +150,7 @@ async def next_assignment(connection, org_id: UUID, source: str, *, allocate: bo
                 text(
                     "SELECT m.id,m.display_name FROM crm.team_memberships tm "
                     "JOIN crm.organization_memberships m ON m.org_id=tm.org_id AND m.id=tm.membership_id "
-                    "WHERE tm.org_id=:org AND tm.team_id=:team AND m.status='active' AND (m.is_owner OR COALESCE("
+                    "WHERE tm.org_id=:org AND tm.team_id=:team AND tm.routing_enabled AND m.status='active' AND (m.is_owner OR COALESCE("
                     "(SELECT x.allowed AND p.is_delegable FROM crm.membership_permission_overrides x "
                     "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id AND x.membership_id=m.id AND x.permission_code='leads.view'),"
                     "EXISTS(SELECT 1 FROM crm.membership_roles mr JOIN crm.roles r ON r.org_id=mr.org_id AND r.id=mr.role_id AND r.is_active "

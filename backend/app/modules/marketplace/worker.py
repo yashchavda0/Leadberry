@@ -22,6 +22,7 @@ from ...core.database import (
 from ...core.settings import Settings
 from ..identity.service import AccessError, audit, effective_access
 from ..leads.assignment_rules import route_new_lead
+from ..leads.matching import classify_contact, queue_enquiry_review, record_new_enquiry
 from . import adapters, indiamart
 from .catalog import provider
 from .crypto import decrypt_credentials
@@ -612,8 +613,88 @@ async def finish(
                             json.dumps(content, sort_keys=True, default=str).encode()
                         ).hexdigest(),
                     )
+                    source_record_id = lead.get("source_record_id")
+                    existing_source_id = await connection.scalar(
+                        text("""
+                            SELECT lead_id FROM crm.lead_source_records
+                            WHERE org_id=:org AND integration_id=:account
+                              AND source_record_id=:source_record_id
+                            LIMIT 1
+                        """),
+                        {"org": org, "account": run["id"], "source_record_id": source_record_id},
+                    )
+                    if existing_source_id:
+                        await connection.execute(text(LEAD_UPSERT), values)
+                        await connection.execute(
+                            text("""
+                                UPDATE crm.lead_source_records
+                                SET last_seen_at=now()
+                                WHERE org_id=:org AND integration_id=:account
+                                  AND source_record_id=:source_record_id
+                            """),
+                            {"org": org, "account": run["id"], "source_record_id": source_record_id},
+                        )
+                        continue
+
+                    classification = await classify_contact(
+                        connection,
+                        org,
+                        lead.get("phone") or "",
+                        lead.get("email") or "",
+                    )
+                    if classification["kind"] == "match":
+                        await record_new_enquiry(
+                            connection,
+                            org,
+                            classification["lead_id"],
+                            product=lead.get("product") or "",
+                            enquiry=lead.get("enquiry") or "",
+                            source_provider=run["provider_code"],
+                            source_record_id=str(source_record_id),
+                        )
+                        await connection.execute(
+                            text("""
+                                INSERT INTO crm.lead_source_records
+                                  (org_id,lead_id,integration_id,source_record_id,first_seen_at,last_seen_at)
+                                VALUES(:org,:lead,:account,:source_record_id,now(),now())
+                                ON CONFLICT(org_id,integration_id,source_record_id) DO UPDATE
+                                SET lead_id=EXCLUDED.lead_id,last_seen_at=now()
+                            """),
+                            {"org": org, "lead": classification["lead_id"], "account": run["id"], "source_record_id": source_record_id},
+                        )
+                        accepted += 1
+                        await audit(
+                            connection,
+                            org,
+                            None,
+                            "marketplace.returning_lead",
+                            classification["lead_id"],
+                        )
+                        continue
+                    if classification["kind"] == "review":
+                        await queue_enquiry_review(
+                            connection,
+                            org,
+                            channel="marketplace",
+                            values={**lead, "source_provider": run["provider_code"]},
+                            reason=classification["reason"] or "ambiguous",
+                            lead_id=classification["lead_id"],
+                            membership_id=run["created_by"],
+                            source_record_id=str(source_record_id),
+                        )
+                        continue
+
                     row = (await connection.execute(text(LEAD_UPSERT), values)).one()
                     if row.created:
+                        await connection.execute(
+                            text("""
+                                INSERT INTO crm.lead_source_records
+                                  (org_id,lead_id,integration_id,source_record_id,first_seen_at,last_seen_at)
+                                VALUES(:org,:lead,:account,:source_record_id,now(),now())
+                                ON CONFLICT(org_id,integration_id,source_record_id) DO NOTHING
+                            """),
+                            {"org": org, "lead": row.id, "account": run["id"], "source_record_id": source_record_id},
+                        )
                         await route_new_lead(
                             connection, org, run["provider_code"], row.id
                         )

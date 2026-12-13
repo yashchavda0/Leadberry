@@ -743,6 +743,57 @@ async def status_history(lead_id: UUID, request: Request, user: User):
         return {"data": [dict(row) for row in rows]}
 
 
+@router.get("/leads/{lead_id}/related")
+async def related_leads(
+    lead_id: UUID,
+    request: Request,
+    user: User,
+    limit: int = Query(25, ge=1, le=100),
+    after: UUID | None = None,
+):
+    async with access(request, user, "leads.view") as (connection, current):
+        lead = await get_lead(connection, current, lead_id)
+        if "leads.pii.view" not in current.permissions:
+            raise AccessError(403, "pii_permission_required")
+        rows = (
+            (
+                await connection.execute(
+                    text(
+                        "SELECT l.id,l.name,l.company,l.phone,l.email,l.product,l.enquiry,"
+                        "l.source_provider,a.name AS source_account_name,l.received_at,l.archived_at,"
+                        "l.status_changed_at,s.name AS status,s.color AS status_color,"
+                        "m.display_name AS assignee, "
+                        "(length(crm.repeat_phone_key(:phone)) BETWEEN 7 AND 15 AND "
+                        "crm.repeat_phone_key(l.phone)=crm.repeat_phone_key(:phone)) AS phone_match, "
+                        "(NULLIF(lower(btrim(:email)),'') IS NOT NULL AND "
+                        "lower(btrim(l.email))=lower(btrim(:email))) AS email_match "
+                        f"{JOINS} WHERE l.org_id=:org AND l.id<>:id AND {visibility(current)} "
+                        "AND (CAST(:after AS uuid) IS NULL OR l.id>:after) AND ("
+                        "(length(crm.repeat_phone_key(:phone)) BETWEEN 7 AND 15 AND "
+                        "crm.repeat_phone_key(l.phone)=crm.repeat_phone_key(:phone)) OR "
+                        "(NULLIF(lower(btrim(:email)),'') IS NOT NULL AND "
+                        "lower(btrim(l.email))=lower(btrim(:email)))) ORDER BY l.id LIMIT :limit"
+                    ),
+                    {
+                        "org": current.org_id,
+                        "id": lead_id,
+                        "member": current.member_id,
+                        "phone": lead["phone"] or "",
+                        "email": lead["email"] or "",
+                        "after": after,
+                        "limit": limit + 1,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+        return {
+            "data": [dict(row) for row in rows[:limit]],
+            "next_cursor": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
+        }
+
+
 @router.get("/leads/{lead_id}/enquiries")
 async def lead_enquiries(lead_id: UUID, request: Request, user: User):
     async with access(request, user, "leads.view") as (connection, current):

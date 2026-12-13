@@ -69,6 +69,10 @@ def fields(user: Principal) -> str:
         "(SELECT count(*) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id) AS enquiry_count,"
         "(SELECT count(*) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id AND e.reviewed_at IS NULL) AS pending_enquiry_count,"
         "(SELECT max(e.received_at) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id) AS latest_enquiry_at,"
+        "(SELECT count(*) FROM crm.leads duplicate "
+        "WHERE duplicate.org_id=l.org_id AND duplicate.archived_at IS NULL AND ("
+        "(crm.repeat_phone_key(l.phone) IS NOT NULL AND crm.repeat_phone_key(duplicate.phone)=crm.repeat_phone_key(l.phone)) OR "
+        "(NULLIF(lower(btrim(l.email)), '') IS NOT NULL AND lower(btrim(duplicate.email))=NULLIF(lower(btrim(l.email)), '')))) AS duplicate_lead_count,"
         f"{contacts},{'false' if pii else 'true'} AS pii_redacted"
     )
 

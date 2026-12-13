@@ -184,14 +184,15 @@ function Teams() {
 }
 function TeamEditor({ team, onClose }: { team?: Team; onClose: () => void }) {
   const [members, setMembers] = useState(team?.membership_ids || []);
+  const [routingMembers, setRoutingMembers] = useState(team?.routing_membership_ids ?? team?.membership_ids ?? []);
   const [busy, setBusy] = useState(false);
   const notify = useNotify();
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true);
     const values = new FormData(event.currentTarget);
-    try { await crm(team ? `/teams/${team.id}` : "/teams", { method: team ? "PUT" : "POST", body: JSON.stringify({ name: values.get("name"), is_active: values.get("is_active") === "on", membership_ids: members }) }); notify.success(`${values.get("name")} ${team ? "updated" : "created"}.`, { title: team ? "Team updated" : "Team created" }); onClose(); }
+    try { await crm(team ? `/teams/${team.id}` : "/teams", { method: team ? "PUT" : "POST", body: JSON.stringify({ name: values.get("name"), is_active: values.get("is_active") === "on", membership_ids: members, routing_membership_ids: routingMembers.filter(member => members.includes(member)) }) }); notify.success(`${values.get("name")} ${team ? "updated" : "created"}.`, { title: team ? "Team updated" : "Team created" }); onClose(); }
     catch (error) { notify.error(errorMessage(error), { title: "Team could not be saved" }); }
     finally { setBusy(false); }
   }
-  return <form className="editor-card" onSubmit={save}><h3>{team ? "Edit team" : "Create team"}</h3><Field label="Team name"><input className="input" name="name" required maxLength={100} defaultValue={team?.name || ""} /></Field><label className="check-row"><input type="checkbox" name="is_active" defaultChecked={team?.is_active ?? true} />Active</label><SelectionPicker label="Active members (maximum 200)" path="/memberships" values={members} onChange={setMembers} /><div className="form-actions"><button className="btn" type="button" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy}>{busy ? "Saving..." : "Save team"}</button></div></form>;
+  return <form className="editor-card" onSubmit={save}><h3>{team ? "Edit team" : "Create team"}</h3><Field label="Team name"><input className="input" name="name" required maxLength={100} defaultValue={team?.name || ""} /></Field><label className="check-row"><input type="checkbox" name="is_active" defaultChecked={team?.is_active ?? true} />Active</label><SelectionPicker label="Team access (maximum 200)" path="/memberships" values={members} onChange={values => { setMembers(values); setRoutingMembers(current => current.filter(member => values.includes(member))); }} /><SelectionPicker label="Receive automatic assignments" path="/memberships" values={routingMembers} allowedIds={members} onChange={setRoutingMembers} /><p className="small muted">Team access lets someone see this team’s leads. Automatic assignment is separate and only includes selected, active members who can view leads.</p><div className="form-actions"><button className="btn" type="button" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy}>{busy ? "Saving..." : "Save team"}</button></div></form>;
 }

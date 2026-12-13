@@ -1,5 +1,6 @@
 import { useState } from "react";
 import Link from "next/link";
+import { MailPlus, Repeat2 } from "lucide-react";
 import Icon from "./Icon";
 import ScrollArea from "./ScrollArea";
 import { Tip } from "./ui/tip";
@@ -33,6 +34,7 @@ export type LeadColumn = typeof LEAD_COLUMNS[number]["key"] | `custom:${string}`
 type SortState = { key: LeadColumn; direction: "asc" | "desc" };
 const dateColumns = new Set<LeadColumn>(["status_changed_at", "received_at", "next_follow_up_at", "updated_at", "archived_at"]);
 const textCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const compactCount = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
 
 export function isPiiLeadColumn(key: string) {
   return ["email", "phone", "address", "enquiry"].includes(key) || key.startsWith("custom:");
@@ -127,7 +129,11 @@ function renderCell(column: LeadColumn, lead: Lead, href: string, onOpenLead?: (
     return value === null || value === undefined || value === "" ? "-" : typeof value === "boolean" ? value ? "Yes" : "No" : String(value);
   }
   switch (column) {
-    case "name": return <div className="lead-name-wrap"><Link className="lead-name" href={href} onClick={onOpenLead}>{lead.name}</Link>{(lead.enquiry_count ?? 0) > 1 && <span className="lead-repeat-badge">Returning · {lead.enquiry_count}</span>}{(lead.pending_enquiry_count ?? 0) > 0 && <span className="lead-new-enquiry-badge">New enquiry</span>}</div>;
+    case "name": {
+      const repeatCount = Math.max(lead.duplicate_lead_count ?? 0, lead.enquiry_count ?? 0, 1);
+      const repeatLabel = `Repeated lead: ${repeatCount.toLocaleString()}`;
+      return <div className="lead-name-wrap"><Link className="lead-name" href={href} onClick={onOpenLead}>{lead.name}</Link>{((lead.enquiry_count ?? 0) > 1 || (lead.duplicate_lead_count ?? 0) > 1) && <Tip label={repeatLabel}><span className="lead-repeat-badge" role="img" aria-label={repeatLabel} tabIndex={0}><Repeat2 size={13} aria-hidden="true" /><span aria-hidden="true">{compactCount.format(repeatCount)}</span></span></Tip>}{(lead.pending_enquiry_count ?? 0) > 0 && <Tip label="New enquiry"><span className="lead-new-enquiry-badge" role="img" aria-label="New enquiry" tabIndex={0}><MailPlus size={14} aria-hidden="true" /></span></Tip>}</div>;
+    }
     case "company": return lead.company || "-";
     case "city": return lead.city || "-";
     case "state": return lead.state || "-";

@@ -8,6 +8,8 @@ import LeadSectionEditor from "@/components/lead-form/LeadSectionEditor";
 import ChoiceControl from "@/components/lead-form/ChoiceControl";
 import LeadAccess from "@/components/leads/LeadAccess";
 import LeadExport from "@/components/leads/LeadExport";
+import RelatedLeads from "@/components/leads/RelatedLeads";
+import RepeatedEnquiries from "@/components/leads/RepeatedEnquiries";
 import { hasAnswer, identity, leadAnswers, visible as fieldVisible, type Answer, type FormSchema, type PublishedForm } from "@/lib/lead-form";
 import FollowUpHistory from "@/components/follow-ups/FollowUpHistory";
 import LeadActivities from "@/components/LeadActivities";
@@ -36,6 +38,17 @@ type StatusHistoryEntry = {
 
 type StatusOption = Status & { required_fields?: string[] };
 
+type LeadEnquiry = {
+  id: string;
+  product: string;
+  enquiry: string | null;
+  source_provider: string;
+  received_at: string;
+  created_at: string;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+};
+
 const COMMON_STATUS_COUNT = 12;
 
 function localDateTime(value: string | null) {
@@ -47,14 +60,17 @@ function localDateTime(value: string | null) {
 export default function LeadPage() { return <Guard permission="leads.view"><Detail /></Guard>; }
 function Detail() {
   const { id } = useParams<{ id: string }>();
-  const returnTo = useSearchParams().get("returnTo");
+  const searchParams = useSearchParams();
+  const returnTo = searchParams.get("returnTo");
+  const requestedTab = searchParams.get("tab");
   const backHref = returnTo === "/leads" || returnTo?.startsWith("/leads?") ? returnTo : "/leads";
   const resource = useResource<Lead>(`/leads/${encodeURIComponent(id)}`);
   const publishedForm = useResource<PublishedForm>("/lead-form");
   const { can } = useSession();
   const statusOptions = useResource<{ statuses: StatusOption[]; custom_fields: LeadCustomField[] }>(can("leads.edit") ? "/leads/options" : null);
   const statusHistory = useResource<{ data: StatusHistoryEntry[] }>(`/leads/${encodeURIComponent(id)}/status-history`);
-  const [activeTab, setActiveTab] = useState("details");
+  const enquiries = useResource<{ data: LeadEnquiry[] }>(`/leads/${encodeURIComponent(id)}/enquiries`);
+  const [activeTab, setActiveTab] = useState(() => ["details", "activity", "follow-up", "enquiry", "repeated"].includes(requestedTab || "") ? requestedTab! : "details");
   const [detailSection, setDetailSection] = useState("lead");
   const [selectedStatusId, setSelectedStatusId] = useState("");
   const [statusNote, setStatusNote] = useState("");
@@ -70,6 +86,10 @@ function Detail() {
   const [busy, setBusy] = useState(false);
   const notify = useNotify();
   const lead = resource.data;
+  const isRepeated = Boolean(lead && ((lead.enquiry_count ?? 0) > 1 || (lead.duplicate_lead_count ?? 0) > 1));
+  useEffect(() => {
+    setActiveTab(["details", "activity", "follow-up", "enquiry", "repeated"].includes(requestedTab || "") ? requestedTab! : "details");
+  }, [id, requestedTab]);
   useEffect(() => {
     if (lead) {
       setSelectedStatusId(lead.status_id);
@@ -196,7 +216,7 @@ function Detail() {
           </div>
         </Card>
         <Card className="lead-overview-card">
-          <div className="lead-overview-item"><span>Lead status</span><Badge dot className="lead-status-pill" style={{ "--lead-status-color": lead.status_color } as CSSProperties}>{lead.status}</Badge></div>
+          <div className="lead-overview-item"><span>Lead status</span><div className="lead-overview-status"><Badge dot className="lead-status-pill" style={{ "--lead-status-color": lead.status_color } as CSSProperties}>{lead.status}</Badge>{isRepeated && <Badge className="lead-detail-repeat-badge">Repeated lead</Badge>}</div></div>
           <div className="lead-overview-item"><span>Lead owner</span><strong>{lead.assignee || "Unassigned"}</strong></div>
           <div className="lead-overview-item"><span>Next follow-up</span><strong>{formatDate(lead.next_follow_up_at)}</strong></div>
           <div className="lead-overview-item"><span>Lead source</span><strong>{lead.source_account_name || lead.source_provider}</strong></div>
@@ -261,12 +281,13 @@ function Detail() {
           </>}
         </form> : <div className="lead-status-footer"><span>Current lead status</span><Badge dot className="lead-status-pill" style={{ "--lead-status-color": lead.status_color } as CSSProperties}>{lead.status}</Badge></div>}
         </div>
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="lead-detail-tabs-root">
+        <Tabs value={activeTab === "repeated" && !isRepeated ? "details" : activeTab} onValueChange={setActiveTab} className="lead-detail-tabs-root">
           <TabsList aria-label="Lead information" className="lead-detail-tabs">
             <TabsTrigger value="details">Lead Details</TabsTrigger>
             <TabsTrigger value="activity">Timeline</TabsTrigger>
             <TabsTrigger value="follow-up">Follow up &amp; Notes</TabsTrigger>
             <TabsTrigger value="enquiry">Enquiry</TabsTrigger>
+            {isRepeated && <TabsTrigger value="repeated">Repeated Leads</TabsTrigger>}
           </TabsList>
           <TabsContent value="details" className="lead-detail-content">
             <ErrorNotice error={publishedForm.error} onRetry={publishedForm.reload} what="lead form" />
@@ -295,9 +316,22 @@ function Detail() {
             <FollowUpHistory key={lead.row_version} leadId={lead.id} />
           </div></TabsContent>
           <TabsContent value="enquiry" className="lead-detail-content"><div className="lead-enquiry-panel">
-            <div className="lead-enquiry-heading"><span className="eyebrow">PRODUCT ENQUIRED</span><h2>{lead.product || "Product not specified"}</h2></div>
-            <div className="lead-enquiry-message"><span className="field-label">Enquiry details</span>{lead.pii_redacted ? <p className="message">Restricted by contact permission.</p> : sanitizedEnquiry ? <div className="message lead-enquiry-html" dangerouslySetInnerHTML={{ __html: sanitizedEnquiry }} /> : <p className="message">No enquiry recorded.</p>}</div>
+            <ErrorNotice error={enquiries.error} onRetry={enquiries.reload} what="enquiry history" />
+            {enquiries.loading ? <Loading /> : enquiries.data?.data.length ? <div className="lead-enquiry-history">
+              {[...enquiries.data.data].map(entry => {
+                const message = entry.enquiry ? DOMPurify.sanitize(entry.enquiry) : "";
+                return <article className="lead-enquiry-entry" key={entry.id}>
+                  <header><div><span className="eyebrow">{entry.source_provider || "manual"}</span><h2>{entry.product || "Product not specified"}</h2></div>{entry.reviewed_at ? <Badge>Reviewed</Badge> : <Badge dot className="lead-enquiry-pending">New enquiry</Badge>}</header>
+                  <div className="lead-enquiry-message"><span className="field-label">Enquiry details</span>{lead.pii_redacted ? <p className="message">Restricted by contact permission.</p> : message ? <div className="message lead-enquiry-html" dangerouslySetInnerHTML={{ __html: message }} /> : <p className="message">No enquiry details recorded.</p>}</div>
+                  <footer><span className="small muted">Received {formatDate(entry.received_at)}</span>{can("leads.edit") && !lead.archived_at && !entry.reviewed_at && <Button type="button" size="sm" variant="outline" onClick={async () => { try { await crm(`/leads/${encodeURIComponent(id)}/enquiries/${encodeURIComponent(entry.id)}/review`, { method: "POST" }); enquiries.reload(); resource.reload(); notify.success("Enquiry marked reviewed."); } catch (failure) { notify.error(errorMessage(failure), { title: "Enquiry could not be reviewed" }); } }}>Mark reviewed</Button>}</footer>
+                </article>;
+              })}
+            </div> : <div className="lead-enquiry-heading"><span className="eyebrow">PRODUCT ENQUIRED</span><h2>{lead.product || "Product not specified"}</h2><p className="muted">No enquiry history recorded.</p></div>}
           </div></TabsContent>
+          {isRepeated && <TabsContent value="repeated" className="lead-detail-content"><div className="lead-repeat-panel">
+            {(lead.enquiry_count ?? 0) > 1 && <RepeatedEnquiries entries={enquiries.data?.data} loading={enquiries.loading} error={enquiries.error} onRetry={enquiries.reload} onView={() => setActiveTab("enquiry")} restricted={lead.pii_redacted} />}
+            {can("leads.pii.view") ? <RelatedLeads leadId={id} /> : <p className="muted">Contact permission is required to view matching leads.</p>}
+          </div></TabsContent>}
         </Tabs>
       </>
     </>}

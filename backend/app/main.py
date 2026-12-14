@@ -232,7 +232,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 {"status": 409, "code": "conflicting_state"}, status_code=409
             )
         logger.error(
-            "database_operation_unavailable sqlstate=%s request_id=%s",
+            "database_operation_unavailable error_type=%s sqlstate=%s request_id=%s",
+            type(error).__name__,
             sqlstate,
             request.state.request_id,
         )

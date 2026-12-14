@@ -1,9 +1,9 @@
+from datetime import date, time
 from typing import Literal
-from datetime import date
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator, model_validator
 
 Scope = Literal["own", "team", "all"]
 LandingPage = Literal["/", "/leads", "/users", "/settings", "/marketplace", "/account"]
@@ -25,6 +25,35 @@ class Credentials(Input):
 
 class Login(Credentials):
     organization_slug: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{2,62}$")
+
+
+class HeartbeatInput(Input):
+    heartbeat_id: UUID
+
+
+Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+class WorkHours(Input):
+    start: time
+    end: time
+
+    @field_validator("start", "end")
+    @classmethod
+    def local_clock_only(cls, value: time) -> time:
+        if value.tzinfo is not None:
+            raise ValueError("Use local wall-clock times without a timezone offset")
+        return value
+
+    @model_validator(mode="after")
+    def validate_order(self):
+        if self.start >= self.end:
+            raise ValueError("End time must be later than start time")
+        return self
+
+
+class WorkScheduleInput(Input):
+    days: dict[Weekday, WorkHours] = Field(default_factory=dict)
 
 
 class PasswordChangeInput(Input):

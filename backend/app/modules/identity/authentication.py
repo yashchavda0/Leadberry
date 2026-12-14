@@ -13,6 +13,7 @@ from .memberships import invitation_key
 from .schemas import (
     AcceptInvite,
     EmailCodeInput,
+    HeartbeatInput,
     Login,
     PasswordChangeInput,
     PasswordResetConfirm,
@@ -147,8 +148,8 @@ async def confirm_password_reset(body: PasswordResetConfirm, request: Request):
 
 
 @router.post("/session/activity")
-async def session_activity(request: Request, user: User):
-    return await identity(request).touch_session(user)
+async def session_activity(body: HeartbeatInput, request: Request, user: User):
+    return await identity(request).touch_session(user, body.heartbeat_id)
 
 
 @router.get("/me")
@@ -172,6 +173,7 @@ async def me(request: Request, user: User):
     return {
         "organization_id": user.org_id,
         "membership_id": user.member_id,
+        "session_id": user.session_id,
         "user_id": user.user_id,
         "is_owner": user.is_owner,
         "permissions": sorted(user.permissions),

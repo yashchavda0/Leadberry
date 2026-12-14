@@ -431,7 +431,9 @@ def test_session_idle_warning_heartbeat_owner_report_and_expiry():
                 "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '61 seconds' WHERE membership_id=%s",
                 (current["membership_id"],),
             )
-        heartbeat = client.post("/api/v1/auth/session/activity")
+        heartbeat = client.post(
+            "/api/v1/auth/session/activity", json={"heartbeat_id": str(uuid4())}
+        )
         assert heartbeat.status_code == 200, heartbeat.text
         with psycopg.connect(
             admin.replace("postgresql+psycopg://", "postgresql://")
@@ -468,7 +470,10 @@ def test_session_idle_warning_heartbeat_owner_report_and_expiry():
                     "UPDATE crm.auth_sessions SET last_activity_at=now()-interval '31 seconds' WHERE membership_id=%s",
                     (employee_id,),
                 )
-            assert employee.post("/api/v1/auth/session/activity").status_code == 200
+            assert employee.post(
+                "/api/v1/auth/session/activity",
+                json={"heartbeat_id": str(uuid4())},
+            ).status_code == 200
             report = client.get("/api/v1/memberships/session-activity")
             assert report.status_code == 200, report.text
             summary = report.json()["data"]

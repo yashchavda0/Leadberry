@@ -18,7 +18,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Invoke-LocalBa
 Start the local API from `backend` with the project virtual environment:
 
 ```powershell
-.\.venv\Scripts\python.exe ..\scripts\Invoke-LocalBackend.py run --no-worker
+.\.venv\Scripts\python.exe ..\scripts\Invoke-LocalBackend.py run
 ```
 
 For automatic reload during development, run from `backend`:
@@ -35,9 +35,23 @@ See [.env.example](.env.example) for supported settings.
 
 On Windows, the launcher uses the selector event loop required by Psycopg async.
 It configures local database roles from the Docker secret and does not auto-reload;
-restart it after changing backend code. Omit `--no-worker` to also start the
-marketplace worker when its private key is available. Production requires HTTPS
-origins and PostgreSQL `sslmode=verify-full`.
+restart it after changing backend code. `run` starts the background worker unless
+`--no-worker` is supplied. With a marketplace private key it also runs connector
+sync; without one it still runs the email outbox consumer. Production requires
+HTTPS origins and PostgreSQL `sslmode=verify-full`.
+
+The worker consumes the high-priority email outbox independently of marketplace
+sync. In production, deploy a separate service using
+`backend/railway.worker.json`, with `DATABASE_URL` set to the restricted
+`crm_worker` role and the same SMTP/Brevo/Resend settings used by the API. Do not
+provide marketplace private keys to the email-only worker.
+
+Session heartbeats are queued in browser IndexedDB until the API acknowledges them.
+The API stores each heartbeat receipt and its activity updates in one tenant-scoped
+transaction, making retries idempotent. Acknowledgment means the event is committed;
+no server can recover an event that never reached the API if the browser/device also
+loses its local queue. Heartbeat active time remains capped and is not inferred for
+unverified offline periods.
 
 ## Core request pipeline
 
@@ -104,6 +118,7 @@ credential-rate coordination and database uniqueness rather than Redis as its qu
 | `migrations/versions/0004_role_hierarchy.py`  | Tenant-bound reporting roles and membership landing preferences                                              |
 | `migrations/versions/0005_marketplace.py`     | Encrypted marketplace accounts, sync runs and rate limits                                                    |
 | `migrations/versions/0006_database_grants.py` | Least-privilege table grants for `crm_api`, `crm_auth` and `crm_worker`                                      |
+| `migrations/versions/0037_work_time_and_notifications.py` | Organization schedules, idempotent heartbeat receipts and tenant-scoped email outbox |
 | `app/modules/marketplace/`                    | Provider catalog, encrypted account setup, lifecycle APIs and IndiaMART worker                               |
 
 Readiness expects the current Alembic head and checks the configured runtime role. Migrations do not
@@ -152,7 +167,7 @@ MFA is not implemented.
 | POST   | `/auth/email-verification/request`, `/auth/email-verification/confirm` | Verify a new account's email                   |
 | POST   | `/auth/password-reset/request`, `/auth/password-reset/confirm`         | Request and use a password reset code          |
 | GET    | `/auth/me`                                                             | Effective identity, permissions and lead scope |
-| POST   | `/auth/refresh`, `/auth/logout`                                        | Rotate token or revoke session                 |
+| POST   | `/auth/refresh`, `/auth/logout`, `/auth/session/activity`               | Rotate token, revoke session or persist activity |
 
 ### Organizations
 
@@ -160,6 +175,7 @@ MFA is not implemented.
 | -------- | ------------------------ | --------------------------------------- |
 | POST     | `/organizations/onboard` | Create organization and protected Owner |
 | GET, PUT | `/organizations/me`      | Read/update organization profile        |
+| GET, PUT | `/organizations/work-schedule` | Read/update weekly working days and hours; updates require `settings.manage` |
 
 ### Roles and permissions
 

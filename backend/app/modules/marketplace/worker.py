@@ -20,6 +20,7 @@ from ...core.database import (
     tenant_transaction,
 )
 from ...core.settings import Settings
+from ..identity.email_delivery import send_notification
 from ..identity.service import AccessError, audit, effective_access
 from ..leads.assignment_rules import route_new_lead
 from ..leads.matching import classify_contact, queue_enquiry_review, record_new_enquiry
@@ -81,6 +82,8 @@ LEAD_UPSERT = (
 IMPORT_LEAD_SECONDS = (
     max(slot_seconds(code) for code in ADAPTER_CODES) - LIVE_SLIP_SECONDS
 )
+EMAIL_LEASE_SECONDS = 90
+EMAIL_WORKER_CONCURRENCY = 4
 
 
 def cooldown(code: str) -> int:
@@ -1042,26 +1045,172 @@ async def wait_until_ready(engine) -> None:
         await asyncio.sleep(10)
 
 
+async def claim_email(engine, org: UUID) -> dict | None:
+    async with tenant_transaction(engine, org) as connection:
+        row = (
+            await connection.execute(
+                text(
+                    "SELECT id,recipient,subject,text_body,html_body,attempt_count FROM crm.email_outbox "
+                    "WHERE org_id=:org AND available_at<=now() AND "
+                    "(status='queued' OR (status='processing' AND lease_until<=now())) "
+                    "ORDER BY available_at,created_at LIMIT 1 FOR UPDATE SKIP LOCKED"
+                ),
+                {"org": org},
+            )
+        ).mappings().first()
+        if row is None:
+            return None
+        await connection.execute(
+            text(
+                "UPDATE crm.email_outbox SET status='processing',attempt_count=attempt_count+1,"
+                "lease_until=now()+make_interval(secs=>:lease),last_error=NULL "
+                "WHERE org_id=:org AND id=:id"
+            ),
+            {"org": org, "id": row["id"], "lease": EMAIL_LEASE_SECONDS},
+        )
+        return dict(row)
+
+
+async def deliver_email(engine, org: UUID, message: dict, settings: Settings) -> None:
+    try:
+        await send_notification(
+            settings,
+            message["recipient"],
+            message["subject"],
+            message["text_body"],
+            message["html_body"],
+        )
+    except Exception as error:
+        retry_seconds = min(3600, 5 * (2 ** min(int(message["attempt_count"]), 10)))
+        async with tenant_transaction(engine, org) as connection:
+            await connection.execute(
+                text(
+                    "UPDATE crm.email_outbox SET status='queued',lease_until=NULL,"
+                    "available_at=now()+make_interval(secs=>:retry),last_error=:error "
+                    "WHERE org_id=:org AND id=:id AND status='processing'"
+                ),
+                {
+                    "org": org,
+                    "id": message["id"],
+                    "retry": retry_seconds,
+                    "error": type(error).__name__,
+                },
+            )
+        logger.warning(
+            "email_outbox_delivery_failed org=%s outbox_id=%s error_type=%s retry_seconds=%s",
+            org,
+            message["id"],
+            type(error).__name__,
+            retry_seconds,
+        )
+        return
+    async with tenant_transaction(engine, org) as connection:
+        await connection.execute(
+            text(
+                "UPDATE crm.email_outbox SET status='sent',sent_at=now(),lease_until=NULL,last_error=NULL "
+                "WHERE org_id=:org AND id=:id AND status='processing'"
+            ),
+            {"org": org, "id": message["id"]},
+        )
+
+
+async def deliver_email_safely(
+    engine, org: UUID, message: dict, settings: Settings
+) -> None:
+    try:
+        await deliver_email(engine, org, message, settings)
+    except Exception:
+        logger.exception(
+            "email_outbox_state_update_failed org=%s outbox_id=%s",
+            org,
+            message["id"],
+        )
+
+
+async def dispatch_emails(
+    engine,
+    targets: list[UUID],
+    settings: Settings,
+    running: set[asyncio.Task],
+) -> bool:
+    started = False
+    for org in targets:
+        if len(running) >= EMAIL_WORKER_CONCURRENCY:
+            break
+        try:
+            message = await claim_email(engine, org)
+        except Exception:
+            logger.exception("email_outbox_claim_failed org=%s", org)
+            continue
+        if message is None:
+            continue
+        task = asyncio.create_task(
+            deliver_email_safely(engine, org, message, settings)
+        )
+        running.add(task)
+        task.add_done_callback(running.discard)
+        started = True
+    return started
+
+
+async def email_worker_loop(engine, settings: Settings, once: bool) -> None:
+    running: set[asyncio.Task] = set()
+    cursor = 0
+    while True:
+        try:
+            targets = await organizations(engine)
+            if targets:
+                cursor %= len(targets)
+                ordered_targets = targets[cursor:] + targets[:cursor]
+                started = await dispatch_emails(
+                    engine, ordered_targets, settings, running
+                )
+                cursor = (cursor + EMAIL_WORKER_CONCURRENCY) % len(targets)
+            else:
+                started = False
+        except Exception:
+            logger.exception("email_outbox_worker_cycle_failed")
+            started = False
+        if once:
+            if running:
+                await asyncio.gather(*tuple(running), return_exceptions=True)
+                continue
+            if not started:
+                return
+        await asyncio.sleep(0.5 if started else 2)
+
+
 async def main(arguments) -> None:
     settings = Settings()
-    if settings.app_environment == "production":
+    if settings.app_environment == "production" and not arguments.email_only:
         raise RuntimeError(
             "Production connectors require a managed key-service implementation"
         )
-    private = serialization.load_pem_private_key(
-        arguments.private_key.read_bytes(), password=None
-    )
-    if not isinstance(private, rsa.RSAPrivateKey) or private.key_size < 3072:
-        raise RuntimeError("Worker key must be RSA 3072 or stronger")
+    private = None
+    if not arguments.email_only:
+        if arguments.private_key is None:
+            raise RuntimeError("Marketplace worker requires --private-key")
+        private = serialization.load_pem_private_key(
+            arguments.private_key.read_bytes(), password=None
+        )
+        if not isinstance(private, rsa.RSAPrivateKey) or private.key_size < 3072:
+            raise RuntimeError("Worker key must be RSA 3072 or stronger")
     engine = create_database_engine(settings)
     running: set[asyncio.Task] = set()
+    email_task = None
     try:
         await wait_until_ready(engine)
+        email_task = asyncio.create_task(
+            email_worker_loop(engine, settings, arguments.once)
+        )
+        if arguments.email_only:
+            await email_task
+            return
         async with httpx.AsyncClient(
             timeout=20, follow_redirects=False, trust_env=False
         ) as client:
             logger.warning(
-                "marketplace_worker_started scope=%s",
+                "connector_worker_started scope=%s email_lane=enabled",
                 arguments.organization or "all-organizations",
             )
             while True:
@@ -1087,11 +1236,15 @@ async def main(arguments) -> None:
                 if arguments.once:
                     if running:
                         await asyncio.gather(*running)
+                    await email_task
                     return
                 await asyncio.sleep(1 if started else 5)
     finally:
         for task in running:
             task.cancel()
+        if email_task is not None and not email_task.done():
+            email_task.cancel()
+            await asyncio.gather(email_task, return_exceptions=True)
         await engine.dispose()
 
 
@@ -1105,7 +1258,8 @@ if __name__ == "__main__":
         type=UUID,
         help="Limit the worker to one organization (default: all)",
     )
-    parser.add_argument("--private-key", type=Path, required=True)
+    parser.add_argument("--private-key", type=Path)
+    parser.add_argument("--email-only", action="store_true")
     parser.add_argument("--once", action="store_true")
     asyncio.run(
         main(parser.parse_args()),

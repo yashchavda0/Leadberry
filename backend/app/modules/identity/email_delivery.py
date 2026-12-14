@@ -67,15 +67,34 @@ def _html(code: str, heading: str, lead: str) -> str:
 async def send_code(
     settings: Settings, recipient: str, code: str, purpose: str
 ) -> None:
-    if not settings.smtp_from:
-        raise EmailDeliveryError("SMTP_FROM is not configured")
     subject, heading, lead = _copy(purpose)
-    html = _html(code, heading, lead)
     text = (
         f"Hello,\n\n{lead}\n\nYour code: {code}\n\n"
         "This code expires 10 minutes after it was first requested. Never share it with anyone.\n\n"
         "Regards,\nThe LeadBerry Team"
     )
+    await _send_message(settings, recipient, subject, text, _html(code, heading, lead))
+
+
+async def send_notification(
+    settings: Settings,
+    recipient: str,
+    subject: str,
+    text: str,
+    html: str,
+) -> None:
+    await _send_message(settings, recipient, subject, text, html)
+
+
+async def _send_message(
+    settings: Settings,
+    recipient: str,
+    subject: str,
+    text: str,
+    html: str,
+) -> None:
+    if not settings.smtp_from:
+        raise EmailDeliveryError("SMTP_FROM is not configured")
     brevo_api_key = getattr(settings, "brevo_api_key", None)
     resend_api_key = getattr(settings, "resend_api_key", None)
 

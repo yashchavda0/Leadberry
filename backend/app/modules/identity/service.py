@@ -1,8 +1,10 @@
 import logging
 import secrets
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from html import escape
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -19,6 +21,157 @@ class AccessError(Exception):
     def __init__(self, status: int, code: str) -> None:
         self.status = status
         self.code = code
+
+
+def split_activity_seconds(
+    interval_start: datetime, seconds: int, timezone_name: str
+) -> list[tuple[date, int]]:
+    if seconds <= 0:
+        return []
+    timezone_info = ZoneInfo(timezone_name)
+    interval_end = interval_start + timedelta(seconds=seconds)
+    cursor = interval_start
+    remaining = seconds
+    segments: list[tuple[date, int]] = []
+    while cursor < interval_end:
+        activity_day = cursor.astimezone(timezone_info).date()
+        next_midnight = datetime.combine(
+            activity_day + timedelta(days=1), time.min, timezone_info
+        ).astimezone(timezone.utc)
+        segment_end = min(interval_end, next_midnight)
+        segment_seconds = (
+            remaining
+            if segment_end == interval_end
+            else min(remaining, int((segment_end - cursor).total_seconds()))
+        )
+        if segment_seconds:
+            segments.append((activity_day, segment_seconds))
+            remaining -= segment_seconds
+        cursor = segment_end
+    return segments
+
+
+def outside_work_schedule(
+    work_schedule: dict | None, timezone_name: str, instant: datetime
+) -> bool:
+    if work_schedule is None:
+        return False
+    local_time = instant.astimezone(ZoneInfo(timezone_name))
+    hours = work_schedule.get(local_time.strftime("%A").lower())
+    if hours is None:
+        return True
+    start = time.fromisoformat(hours["start"])
+    end = time.fromisoformat(hours["end"])
+    local_clock = local_time.timetz().replace(tzinfo=None)
+    return not start <= local_clock < end
+
+
+async def enqueue_after_hours_alert(
+    connection: AsyncConnection,
+    org: UUID,
+    employee_id: UUID,
+    organization_name: str,
+    organization_timezone: str,
+    work_schedule: dict | None,
+    login_at: datetime,
+) -> None:
+    local_time = login_at.astimezone(ZoneInfo(organization_timezone))
+    if not outside_work_schedule(work_schedule, organization_timezone, login_at):
+        return
+
+    recipients = (
+        await connection.execute(
+            text(
+                "SELECT m.display_name,u.email FROM crm.organization_memberships m "
+                "JOIN crm.app_users u ON u.id=m.user_id WHERE m.org_id=:org AND m.status='active' "
+                "AND u.email_verified_at IS NOT NULL "
+                "AND (m.is_owner OR ((EXISTS(SELECT 1 FROM crm.membership_roles mr "
+                "JOIN crm.roles r ON r.org_id=mr.org_id AND r.id=mr.role_id AND r.is_active "
+                "JOIN crm.role_permissions rp ON rp.org_id=r.org_id AND rp.role_id=r.id "
+                "WHERE mr.org_id=m.org_id AND mr.membership_id=m.id AND rp.permission_code='users.manage') "
+                "OR EXISTS(SELECT 1 FROM crm.membership_permission_overrides x "
+                "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id "
+                "AND x.membership_id=m.id AND x.permission_code='users.manage' AND x.allowed AND p.is_delegable)) "
+                "AND NOT EXISTS(SELECT 1 FROM crm.membership_permission_overrides x "
+                "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id "
+                "AND x.membership_id=m.id AND x.permission_code='users.manage' "
+                "AND NOT (x.allowed AND p.is_delegable))))"
+            ),
+            {"org": org},
+        )
+    ).mappings().all()
+    if not recipients:
+        return
+
+    employee = (
+        await connection.execute(
+            text(
+                "SELECT m.display_name,u.email FROM crm.organization_memberships m "
+                "JOIN crm.app_users u ON u.id=m.user_id WHERE m.org_id=:org AND m.id=:member"
+            ),
+            {"org": org, "member": employee_id},
+        )
+    ).mappings().one()
+    employee_name = escape(employee["display_name"])
+    employee_email = escape(employee["email"])
+    org_name = escape(organization_name)
+    attempted_at = local_time.strftime("%A, %d %b %Y at %H:%M %Z")
+    subject_name = " ".join(employee["display_name"].split())
+    subject = f"After-hours sign-in: {subject_name}"
+    text_body = (
+        f"After-hours sign-in alert\n\n"
+        f"{employee['display_name']} ({employee['email']}) signed in to {organization_name} "
+        f"outside the configured working schedule.\n\n"
+        f"Sign-in time: {attempted_at}\n"
+        f"Organization timezone: {organization_timezone}\n\n"
+        "Please review this activity in LeadBerry and verify that the sign-in was authorized.\n\n"
+        "Regards,\nLeadBerry Security"
+    )
+    html_body = f"""<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:0;background:#f4f1f9;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:32px 12px;">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+        <tr><td style="background:#3b2363;padding:22px 32px;color:#ffffff;">
+          <div style="font-size:20px;font-weight:700;letter-spacing:0.2px;">LeadBerry</div>
+          <div style="font-size:13px;opacity:0.88;margin-top:4px;">Security activity alert</div>
+        </td></tr>
+        <tr><td style="padding:32px;">
+          <div style="display:inline-block;padding:6px 10px;border-radius:999px;background:#fff7ed;color:#9a3412;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.7px;">After-hours sign-in</div>
+          <h1 style="margin:16px 0 10px;font-size:22px;line-height:1.25;color:#0f172a;">An employee signed in outside working hours</h1>
+          <p style="margin:0 0 24px;font-size:15px;line-height:1.6;color:#475569;">Review this activity and confirm that the sign-in was authorized.</p>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+            <tr><td style="width:145px;padding:13px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-size:13px;color:#64748b;font-weight:700;">Employee</td><td style="padding:13px 14px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#0f172a;font-weight:600;">{employee_name}</td></tr>
+            <tr><td style="width:145px;padding:13px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-size:13px;color:#64748b;font-weight:700;">Email</td><td style="padding:13px 14px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#0f172a;">{employee_email}</td></tr>
+            <tr><td style="width:145px;padding:13px 14px;border-bottom:1px solid #e2e8f0;background:#f8fafc;font-size:13px;color:#64748b;font-weight:700;">Organization</td><td style="padding:13px 14px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#0f172a;">{org_name}</td></tr>
+            <tr><td style="width:145px;padding:13px 14px;background:#f8fafc;font-size:13px;color:#64748b;font-weight:700;">Sign-in time</td><td style="padding:13px 14px;font-size:14px;color:#0f172a;">{escape(attempted_at)}</td></tr>
+          </table>
+          <p style="margin:18px 0 0;font-size:13px;line-height:1.5;color:#64748b;">Timezone: <strong style="color:#334155;">{escape(organization_timezone)}</strong></p>
+          <p style="margin:28px 0 0;font-size:15px;line-height:1.6;">Regards,<br><strong>LeadBerry Security</strong></p>
+        </td></tr>
+        <tr><td style="background:#f8fafc;padding:16px 32px;font-size:12px;line-height:1.5;color:#64748b;text-align:center;border-top:1px solid #e2e8f0;">This is an automated security notification. Please do not reply to this email.</td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>"""
+    event_id = uuid4()
+    for recipient_row in recipients:
+        await connection.execute(
+            text(
+                "INSERT INTO crm.email_outbox(org_id,event_id,recipient,subject,text_body,html_body) "
+                "VALUES(:org,:event,:recipient,:subject,:text,:html) ON CONFLICT DO NOTHING"
+            ),
+            {
+                "org": org,
+                "event": event_id,
+                "recipient": recipient_row["email"],
+                "subject": subject,
+                "text": text_body,
+                "html": html_body,
+            },
+        )
 
 
 @dataclass(frozen=True)
@@ -495,7 +648,27 @@ class IdentityService:
             ):
                 raise AccessError(403, "mfa_required_not_available")
             await audit(connection, org, member, "session.created", member)
-            return await self.issue_session(connection, org, member)
+            tokens = await self.issue_session(connection, org, member)
+            login_context = (
+                await connection.execute(
+                    text(
+                        "SELECT o.name,o.timezone,s.work_schedule,clock_timestamp() AS login_at "
+                        "FROM crm.organizations o JOIN crm.organization_settings s ON s.org_id=o.id "
+                        "WHERE o.id=:org"
+                    ),
+                    {"org": org},
+                )
+            ).mappings().one()
+            await enqueue_after_hours_alert(
+                connection,
+                org,
+                member,
+                login_context["name"],
+                login_context["timezone"],
+                login_context["work_schedule"],
+                login_context["login_at"],
+            )
+            return tokens
 
     async def authenticate(self, token: str, csrf: str | None = None) -> Principal:
         try:
@@ -529,6 +702,12 @@ class IdentityService:
                     text(
                         "UPDATE crm.auth_sessions SET revoked_at=now(),ended_at=now(),end_reason='idle_timeout' "
                         "WHERE org_id=:org AND id=:session AND ended_at IS NULL"
+                    ),
+                    {"org": org, "session": session},
+                )
+                await connection.execute(
+                    text(
+                        "DELETE FROM crm.session_heartbeat_receipts WHERE org_id=:org AND session_id=:session"
                     ),
                     {"org": org, "session": session},
                 )
@@ -609,23 +788,19 @@ class IdentityService:
             "server_time": row["server_time"].isoformat(),
         }
 
-    async def touch_session(self, principal: Principal) -> dict:
+    async def touch_session(self, principal: Principal, heartbeat_id: UUID) -> dict:
         async with tenant_transaction(self.engine, principal.org_id) as connection:
             activity = (
                 (
                     await connection.execute(
                         text(
-                            "SELECT s.last_activity_at,o.timezone,"
-                            "LEAST(60,GREATEST(0,EXTRACT(EPOCH FROM now()-s.last_activity_at)))::bigint AS seconds,"
-                            "(now() AT TIME ZONE o.timezone)::date AS activity_day "
+                            "SELECT s.last_activity_at,o.timezone "
                             "FROM crm.auth_sessions s JOIN crm.organizations o ON o.id=s.org_id "
-                            "WHERE s.org_id=:org AND s.id=:session AND s.revoked_at IS NULL "
-                            "AND s.last_activity_at>now()-make_interval(secs=>:timeout) FOR UPDATE OF s"
+                            "WHERE s.org_id=:org AND s.id=:session AND s.revoked_at IS NULL FOR UPDATE OF s"
                         ),
                         {
                             "org": principal.org_id,
                             "session": principal.session_id,
-                            "timeout": self.idle_timeout_seconds,
                         },
                     )
                 )
@@ -633,32 +808,92 @@ class IdentityService:
                 .one_or_none()
             )
             if activity is not None:
-                seconds = int(activity["seconds"])
-                await connection.execute(
-                    text(
-                        "UPDATE crm.auth_sessions SET active_seconds=active_seconds+:seconds,last_activity_at=now() "
-                        "WHERE org_id=:org AND id=:session"
+                server_time = await connection.scalar(text("SELECT clock_timestamp()"))
+                seconds = min(
+                    60,
+                    max(
+                        0,
+                        int(
+                            (server_time - activity["last_activity_at"]).total_seconds()
+                        ),
                     ),
-                    {"org": principal.org_id, "session": principal.session_id, "seconds": seconds},
                 )
-                if seconds:
+                if (server_time - activity["last_activity_at"]).total_seconds() >= self.idle_timeout_seconds:
+                    raise AccessError(401, "idle_session_expired")
+                receipt = await connection.execute(
+                    text(
+                        "INSERT INTO crm.session_heartbeat_receipts(org_id,session_id,heartbeat_id) "
+                        "VALUES(:org,:session,:heartbeat) ON CONFLICT DO NOTHING"
+                    ),
+                    {
+                        "org": principal.org_id,
+                        "session": principal.session_id,
+                        "heartbeat": heartbeat_id,
+                    },
+                )
+                if receipt.rowcount:
                     await connection.execute(
                         text(
-                            "INSERT INTO crm.session_activity_days(org_id,session_id,activity_day,active_seconds) "
-                            "VALUES(:org,:session,:day,:seconds) "
-                            "ON CONFLICT(org_id,session_id,activity_day) DO UPDATE SET "
-                            "active_seconds=crm.session_activity_days.active_seconds+EXCLUDED.active_seconds"
+                            "UPDATE crm.auth_sessions SET active_seconds=active_seconds+:seconds,last_activity_at=:server_time "
+                            "WHERE org_id=:org AND id=:session"
                         ),
                         {
                             "org": principal.org_id,
                             "session": principal.session_id,
-                            "day": activity["activity_day"],
                             "seconds": seconds,
+                            "server_time": server_time,
                         },
                     )
-        if activity is None:
-            raise AccessError(401, "idle_session_expired")
-        return await self.session_timing(principal)
+                else:
+                    seconds = 0
+                if seconds:
+                    interval_start = max(
+                        activity["last_activity_at"],
+                        server_time - timedelta(seconds=seconds),
+                    )
+                    for activity_day, segment_seconds in split_activity_seconds(
+                        interval_start, seconds, activity["timezone"]
+                    ):
+                        await connection.execute(
+                            text(
+                                "INSERT INTO crm.session_activity_days(org_id,session_id,activity_day,active_seconds) "
+                                "VALUES(:org,:session,:day,:seconds) "
+                                "ON CONFLICT(org_id,session_id,activity_day) DO UPDATE SET "
+                                "active_seconds=crm.session_activity_days.active_seconds+EXCLUDED.active_seconds"
+                            ),
+                            {
+                                "org": principal.org_id,
+                                "session": principal.session_id,
+                                "day": activity_day,
+                                "seconds": segment_seconds,
+                            },
+                        )
+            if activity is None:
+                raise AccessError(401, "idle_session_expired")
+            timing = (
+                await connection.execute(
+                    text(
+                        "SELECT last_activity_at,clock_timestamp() AS server_time FROM crm.auth_sessions "
+                        "WHERE org_id=:org AND id=:session AND revoked_at IS NULL"
+                    ),
+                    {"org": principal.org_id, "session": principal.session_id},
+                )
+            ).mappings().one_or_none()
+            if timing is None:
+                raise AccessError(401, "invalid_session")
+            result = {
+                "session_last_activity_at": timing["last_activity_at"].isoformat(),
+                "session_warning_at": (
+                    timing["last_activity_at"]
+                    + timedelta(seconds=self.idle_warning_seconds)
+                ).isoformat(),
+                "session_expires_at": (
+                    timing["last_activity_at"]
+                    + timedelta(seconds=self.idle_timeout_seconds)
+                ).isoformat(),
+                "server_time": timing["server_time"].isoformat(),
+            }
+        return result
 
     async def refresh(self, token: str, csrf: str) -> tuple[str, str]:
         try:
@@ -752,6 +987,12 @@ class IdentityService:
                     "UPDATE crm.auth_sessions SET revoked_at=COALESCE(revoked_at,now()),"
                     "ended_at=COALESCE(ended_at,now()),end_reason=COALESCE(end_reason,'logout') "
                     "WHERE org_id=:org AND id=:id"
+                ),
+                {"org": principal.org_id, "id": principal.session_id},
+            )
+            await connection.execute(
+                text(
+                    "DELETE FROM crm.session_heartbeat_receipts WHERE org_id=:org AND session_id=:id"
                 ),
                 {"org": principal.org_id, "id": principal.session_id},
             )

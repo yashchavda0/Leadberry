@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 
 from .settings import Settings
 
-SCHEMA_REVISION = "0036_team_routing_eligibility"
+SCHEMA_REVISION = "0038_work_time_privileges"
 
 
 def create_database_engine(settings: Settings) -> AsyncEngine:

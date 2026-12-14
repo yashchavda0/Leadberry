@@ -17,7 +17,6 @@ const SECTIONS = [
   { id: "contact", label: "Contact", icon: "plug" },
   { id: "address", label: "Address", icon: "filter" },
   { id: "regional", label: "Regional & tax", icon: "calendar" },
-  { id: "workspace", label: "Lead setup", icon: "settings" },
 ] as const satisfies readonly { id: string; label: string; icon: IconName }[];
 
 export default function SettingsPage() { return <Guard permission="settings.view"><Settings /></Guard>; }
@@ -82,11 +81,6 @@ function Settings() {
           </div>}
         </form>
 
-        <Card id="workspace"><CardHeader><CardTitle>Lead setup</CardTitle><CardDescription>Configure how leads move through your team.</CardDescription></CardHeader>
-          <CardContent className="org-tiles">
-            <Link className="org-tile" href="/settings/lead-statuses"><span className="org-tile-icon"><Icon name="check" size={18} /></span><span><strong>Lead statuses</strong><small>Statuses, required fields and assignment rules</small></span><Icon name="chevronRight" size={16} /></Link>
-            <Link className="org-tile" href="/settings/lead-fields"><span className="org-tile-icon"><Icon name="edit" size={18} /></span><span><strong>Custom lead fields</strong><small>Extra details to capture on every lead</small></span><Icon name="chevronRight" size={16} /></Link>
-          </CardContent></Card>
       </div>
     </div>
   </>;

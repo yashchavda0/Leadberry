@@ -7,7 +7,7 @@ type Direction = "y" | "x" | "both";
 
 /**
  * The one scroll container for the app. Vertical lists get a slim thumb, edge fades and a "more below" hint;
- * wide content (tables) scrolls sideways with the same slim themed bar. Cap the height with `maxHeight`.
+ * wide content (tables) scrolls sideways with the shared global scrollbar theme. Cap the height with `maxHeight`.
  */
 export default function ScrollArea({ className = "", label, direction = "y", maxHeight, focusable = true, children }: {
   className?: string; label: string; direction?: Direction; maxHeight?: string | number; focusable?: boolean; children: React.ReactNode;

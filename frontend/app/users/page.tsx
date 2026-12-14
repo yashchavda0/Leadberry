@@ -73,8 +73,19 @@ function Users() {
     {inviting && <InviteEditor onClose={() => { setInviting(false); list.reload(); }} onCreated={identity?.is_owner ? memberId => { setInviting(false); setInvitationMember(memberId); list.reload(); } : undefined} />}
     {identity?.is_owner && invitationMember && <InvitationTokenDialog key={invitationMember} memberId={invitationMember} onClose={() => { setInvitationMember(null); list.reload(); }} />}
     {editing && <MemberAccessDialog key={editing.id} member={editing} onClose={() => { setEditing(null); list.reload(); }} />}
-    <label className="check-row"><input type="checkbox" checked={showDeactivated} onChange={event => setShowDeactivated(event.target.checked)} />Show deactivated users</label>
-    {can("users.manage") && <label className="check-row"><input type="checkbox" checked={showDeleted} onChange={event => setShowDeleted(event.target.checked)} />Show deleted users</label>}
+    <div className="user-list-filters" aria-label="User visibility filters">
+      <span className="user-list-filters-label">Include users</span>
+      <label className="user-visibility-toggle">
+        <input type="checkbox" checked={showDeactivated} onChange={event => setShowDeactivated(event.target.checked)} />
+        <span className="user-visibility-check" aria-hidden="true"><Icon name="check" size={13} /></span>
+        <span>Deactivated</span>
+      </label>
+      {can("users.manage") && <label className="user-visibility-toggle">
+        <input type="checkbox" checked={showDeleted} onChange={event => setShowDeleted(event.target.checked)} />
+        <span className="user-visibility-check" aria-hidden="true"><Icon name="check" size={13} /></span>
+        <span>Deleted</span>
+      </label>}
+    </div>
     <DataTable data={list.data?.data} rowKey={member => member.id} list={list}
       columns={[
         { id: "name", meta: { width: "200px" }, header: "Name", accessorFn: member => member.display_name, enableSorting: true, cell: ({ row }) => <strong className="user-name-cell">{row.original.display_name}</strong> },
@@ -101,6 +112,7 @@ type SessionActivityRow = {
   membership_id: string; display_name: string; email: string; is_owner: boolean;
   login_at: string; logout_at: string | null; active_seconds: number;
   last_activity_at: string | null; server_time: string; session_count: number; active_sessions: number;
+  sessions: { id: string; login_at: string; logout_at: string | null; active_seconds: number; end_reason: string | null }[];
 };
 function duration(value: number) {
   const safe = Number.isFinite(value) ? value : 0;
@@ -141,13 +153,17 @@ function SessionActivity() {
     return () => { window.clearInterval(timer); window.clearInterval(refresh); };
   }, [report.reload]);
   const total = rows.reduce((sum, row) => sum + liveSeconds(row, now, clockOffset), 0);
-  const activeEmployees = rows.filter(row => row.active_sessions > 0).length;
+  const activityCount = rows.reduce((sum, row) => sum + Number(row.session_count || 0), 0);
   const employees = (members.data?.data || []).filter(member => member.status === "active" && !member.is_owner);
-  return <section className="card"><div className="page-header"><div><h2>Employee session activity</h2><p className="muted">Combined daily login and active time in {report.data?.timezone || "the workspace timezone"}.</p></div><Button type="button" variant="outline" disabled={report.loading} onClick={report.reload}><Icon name="refresh" />{report.loading ? "Refreshing..." : "Refresh"}</Button></div>
+  return <section className="card session-activity-panel"><div className="page-header"><div><h2>Employee session activity</h2><p className="muted">Daily login and session duration in {report.data?.timezone || "the workspace timezone"}.</p></div><Button type="button" variant="outline" disabled={report.loading} onClick={report.reload}><Icon name="refresh" />{report.loading ? "Refreshing..." : "Refresh"}</Button></div>
     <div className="session-activity-filters"><Field label="Date"><input className="input" type="date" value={day || report.data?.date || ""} onChange={event => setDay(event.target.value)} /></Field><Field label="Employee"><select className="input" value={employee} onChange={event => setEmployee(event.target.value)}><option value="">All employees</option>{employees.map(member => <option key={member.id} value={member.id}>{member.display_name} ({member.email})</option>)}</select></Field><Field label="Status"><select className="input" value={status} onChange={event => setStatus(event.target.value)}><option value="all">All</option><option value="active">Active now</option><option value="offline">Offline</option></select></Field></div>
     <ErrorNotice error={report.error} />
-    <div className="session-activity-summary"><div><span>Employees</span><strong>{rows.length}</strong></div><div><span>Active now</span><strong>{activeEmployees}</strong></div><div><span>Total active time</span><strong>{duration(total)}</strong></div></div>
-    {report.loading && !rows.length ? <Loading /> : <div className="session-activity-table-wrap"><table className="lead-attribute-table session-activity-table"><thead><tr className="lead-attribute-columns-head"><th>Employee</th><th>First login</th><th>Last logout</th><th>Sessions</th><th>Active time</th><th>Status</th></tr></thead><tbody>{rows.length ? rows.map(row => <tr key={row.membership_id}><td><strong>{row.display_name}</strong><small className="muted">{row.email}</small></td><td>{formatDateTime(row.login_at, report.data?.timezone || "UTC")}</td><td>{row.logout_at ? formatDateTime(row.logout_at, report.data?.timezone || "UTC") : "-"}</td><td>{row.session_count}</td><td aria-live="off">{duration(liveSeconds(row, now, clockOffset))}</td><td><Badge variant={row.active_sessions ? "success" : "outline"}>{row.active_sessions ? "Active now" : "Offline"}</Badge></td></tr>) : <tr><td colSpan={6} className="lead-attribute-empty">No employee activity for these filters.</td></tr>}</tbody></table></div>}
+    <div className="session-activity-summary">
+      <div className="session-summary-item"><span className="session-summary-icon"><Icon name="users" size={18} /></span><span className="session-summary-copy"><span>Employees</span><strong>{rows.length}</strong></span></div>
+      <div className="session-summary-item"><span className="session-summary-icon"><Icon name="history" size={18} /></span><span className="session-summary-copy"><span>Activity count</span><strong>{activityCount}</strong></span></div>
+      <div className="session-summary-item session-summary-duration"><span className="session-summary-icon"><Icon name="clock" size={18} /></span><span className="session-summary-copy"><span>Total duration</span><strong>{duration(total)}</strong></span></div>
+    </div>
+    {report.loading && !rows.length ? <Loading /> : <div className="session-activity-table-wrap"><table className="lead-attribute-table session-activity-table"><thead><tr className="lead-attribute-columns-head"><th>Employee</th><th>First login</th><th>Last logout</th><th>Activity count</th><th>Total duration</th><th>Status</th></tr></thead><tbody>{rows.length ? rows.map(row => <tr key={row.membership_id}><td><div className="session-employee"><span className="session-employee-avatar" aria-hidden="true">{row.display_name.trim().charAt(0).toUpperCase() || "?"}</span><div><strong>{row.display_name}</strong><small className="muted">{row.email}</small></div></div><details className="session-details"><summary>View {row.session_count === 1 ? "session" : "sessions"}</summary><ol>{(row.sessions || []).map(session => <li key={session.id}><span>{formatDateTime(session.login_at, report.data?.timezone || "UTC")} to {session.logout_at ? formatDateTime(session.logout_at, report.data?.timezone || "UTC") : "In progress"}</span><small>{duration(Number(session.active_seconds))} active{session.end_reason ? ` - ${session.end_reason.replaceAll("_", " ")}` : ""}</small></li>)}</ol></details></td><td data-label="First login">{formatDateTime(row.login_at, report.data?.timezone || "UTC")}</td><td data-label="Last logout">{row.logout_at ? formatDateTime(row.logout_at, report.data?.timezone || "UTC") : "—"}</td><td data-label="Activity count"><span className="session-count">{row.session_count}</span></td><td data-label="Total duration" className="session-duration" aria-live="off">{duration(liveSeconds(row, now, clockOffset))}</td><td data-label="Status"><Badge variant={row.active_sessions ? "success" : "outline"}>{row.active_sessions ? "Active now" : "Offline"}</Badge></td></tr>) : <tr><td colSpan={6} className="lead-attribute-empty">No employee activity for these filters.</td></tr>}</tbody></table></div>}
   </section>;
 }
 function formatDateTime(value: string, timeZone: string) { return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone }).format(new Date(value)); }

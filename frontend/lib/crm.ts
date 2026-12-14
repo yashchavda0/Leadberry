@@ -111,6 +111,7 @@ export type Identity = {
   display_name: string;
   organization_id: string;
   membership_id: string;
+  session_id?: string;
   user_id: string;
   is_owner: boolean;
   permissions: string[];
@@ -229,7 +230,6 @@ export type Team = {
   name: string;
   is_active: boolean;
   membership_ids: string[];
-  routing_membership_ids?: string[];
 };
 export type Status = {
   id: string;

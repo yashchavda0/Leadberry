@@ -1,2 +1,5 @@
 .docker-secrets/
+/backups/
+*.dump
+*.dump.partial
 /scripts/Generate-PostmanCollection.py

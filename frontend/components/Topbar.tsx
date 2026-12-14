@@ -8,7 +8,14 @@ import { useSession } from "./Session";
 import { Badge } from "./ui/badge";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 
-const TITLES: Record<string, string> = { "/account": "My account", "/account/setup": "Profile setup" };
+const TITLES: Record<string, string> = {
+  "/account": "My account",
+  "/account/setup": "Profile setup",
+  "/settings": "Organization",
+  "/settings/lead-statuses": "Lead statuses",
+  "/settings/lead-fields": "Custom fields",
+  "/settings/work-schedule": "Working hours",
+};
 
 export default function Topbar() {
   const { identity, organization, can, logout } = useSession();

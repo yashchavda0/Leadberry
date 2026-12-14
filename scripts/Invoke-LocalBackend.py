@@ -42,6 +42,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--frontend-port", type=int)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--email-only", action="store_true")
     parser.add_argument(
         "--no-worker",
         action="store_true",
@@ -70,7 +71,9 @@ def main() -> None:
         os.environ["MARKETPLACE_PUBLIC_KEY_FILE"] = str(public_key)
     if arguments.action == "worker":
         subprocess.run(
-            worker_command(arguments.organization, arguments.once),
+            worker_command(
+                arguments.organization, arguments.once, arguments.email_only
+            ),
             env=worker_environment(),
             check=True,
         )
@@ -78,12 +81,11 @@ def main() -> None:
     os.environ["DATABASE_URL"] = database_url("crm_api")
     os.environ["AUTH_DATABASE_URL"] = database_url("crm_auth")
     worker = None
-    if (
-        not arguments.no_worker
-        and (ROOT / ".docker-secrets" / "marketplace-private.pem").exists()
-    ):
-        # Separate process and DB role: the API process never loads the private key.
-        worker = subprocess.Popen(worker_command(None, False), env=worker_environment())
+    if not arguments.no_worker:
+        email_only = not (ROOT / ".docker-secrets" / "marketplace-private.pem").exists()
+        worker = subprocess.Popen(
+            worker_command(None, False, email_only), env=worker_environment()
+        )
     import uvicorn
     from app.main import create_app
 
@@ -113,14 +115,21 @@ def worker_environment() -> dict[str, str]:
     return environment
 
 
-def worker_command(organization: UUID | None, once: bool) -> list[str]:
+def worker_command(
+    organization: UUID | None, once: bool, email_only: bool = False
+) -> list[str]:
     command = [
         sys.executable,
         "-m",
         "app.modules.marketplace.worker",
-        "--private-key",
-        str(ROOT / ".docker-secrets" / "marketplace-private.pem"),
     ]
+    if email_only:
+        command.append("--email-only")
+    else:
+        command += [
+            "--private-key",
+            str(ROOT / ".docker-secrets" / "marketplace-private.pem"),
+        ]
     if organization is not None:
         command += ["--organization", str(organization)]
     if once:

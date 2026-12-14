@@ -10,7 +10,7 @@ import {
 const icons = {
   refresh: RefreshCw, sync: RefreshCw, pause: Pause, play: Play, check: Check,
   copy: Copy, plug: Plug, history: History, settings: Settings, trash: Trash2,
-  leads: UsersRound, close: X, plus: Plus, chevron: ChevronDown, swap: ArrowLeftRight,
+  leads: UsersRound, users: UsersRound, close: X, plus: Plus, chevron: ChevronDown, swap: ArrowLeftRight,
   chart: ChartNoAxesCombined, dashboard: LayoutDashboard, target: Target, store: Store,
   building: Building2, user: UserRound, panel: PanelLeft, logout: LogOut,
   calendar: CalendarDays, filter: Filter, edit: Pencil, chevronLeft: ChevronLeft,

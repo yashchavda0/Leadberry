@@ -2,6 +2,236 @@ import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { homeFor, type Identity } from "../lib/crm";
 
+test("global scrollbar theme covers pages and nested scroll containers", async ({ page }) => {
+  await page.goto("http://127.0.0.1:3000/login");
+  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  const result = await page.evaluate(() => {
+    const fixture = document.createElement("div");
+    document.body.append(fixture);
+    const containers = [
+      { tag: "div", className: "" },
+      { tag: "textarea", className: "" },
+      { tag: "div", className: "ui-dialog" },
+      { tag: "div", className: "scroll-area-viewport", direction: "both" },
+      { tag: "div", className: "scroll-area-viewport", direction: "y" },
+    ].map(({ tag, className, direction }) => {
+      const element = document.createElement(tag);
+      element.className = className;
+      if (direction) element.dataset.direction = direction;
+      element.style.cssText = "position: static; transform: none; width: 240px; height: 100px; overflow: auto;";
+      if (element instanceof HTMLTextAreaElement) {
+        element.wrap = "off";
+        element.value = `${"Scrollable text ".repeat(20)}\n`.repeat(50);
+      } else {
+        const content = document.createElement("div");
+        content.style.cssText = "width: 800px; height: 800px; flex-shrink: 0;";
+        element.append(content);
+      }
+      fixture.append(element);
+      return element;
+    });
+    const native = containers.slice(0, -1);
+    const theme = getComputedStyle(native[native.length - 1]).scrollbarColor;
+    const sameTheme = [document.documentElement, document.body, ...native].every(element => {
+      const style = getComputedStyle(element);
+      return style.scrollbarWidth === "thin" && style.scrollbarColor === theme;
+    });
+    const scrollable = containers.every(element => {
+      element.scrollTop = 40;
+      element.scrollLeft = 40;
+      return element.scrollTop > 0 && element.scrollLeft > 0;
+    });
+    const overlayHidesNativeBar = getComputedStyle(containers[containers.length - 1]).scrollbarWidth === "none";
+    fixture.remove();
+    return { sameTheme, scrollable, overlayHidesNativeBar, theme };
+  });
+  expect(result.theme).not.toBe("auto");
+  expect(result.sameTheme).toBe(true);
+  expect(result.scrollable).toBe(true);
+  expect(result.overlayHidesNativeBar).toBe(true);
+});
+
+test("sidebar hides scrollbars and reveals more options only while navigation overflows", async ({ page }) => {
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["dashboard.view", "leads.view", "users.view", "marketplace.view", "api_keys.manage", "reports.view", "settings.view"], data_scope: "all", landing_page: "/users", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await page.goto("http://127.0.0.1:3000/users");
+  const sidebar = page.locator(".sidebar");
+  const viewport = sidebar.locator(".sidebar-scroll");
+  const hint = sidebar.getByRole("button", { name: "Show more navigation options" });
+  await expect(hint).toBeVisible();
+  await expect(viewport).toHaveCSS("scrollbar-width", "none");
+  await expect(sidebar.locator(".scroll-track")).toHaveCount(0);
+  await hint.click();
+  await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await sidebar.getByRole("link", { name: "My account", exact: true }).focus();
+  await viewport.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await expect(hint).toHaveCount(0);
+  await expect(sidebar.getByRole("link", { name: "My account", exact: true })).toBeVisible();
+
+  await page.setViewportSize({ width: 1440, height: 1200 });
+  await expect(hint).toHaveCount(0);
+  await sidebar.getByRole("button", { name: "Workspace setup" }).click();
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await viewport.evaluate(element => { element.scrollTop = 0; });
+  await expect(hint).toBeVisible();
+  await sidebar.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+  await viewport.evaluate(element => { element.scrollTop = 0; });
+  await expect(hint).toBeVisible();
+  await hint.focus();
+  await hint.press("Enter");
+  await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const nav = sidebar.getByRole("navigation", { name: "Main", exact: true });
+  await expect(nav).toHaveCSS("scrollbar-width", "none");
+  await expect(hint).toBeVisible();
+  await hint.click();
+  await expect.poll(() => nav.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);
+  await nav.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+  await expect(hint).toHaveCount(0);
+});
+
+test("leads table scrolls without a second vertical page scrollbar", async ({ page }) => {
+  const lead = { name: "Example lead", company: "Example company", email: "lead@example.com", phone: "", city: "", state: "", address: "", product: "", enquiry: "", status_id: "new", status: "New", status_color: "#777777", source_provider: "manual", source_record_id: null, source_account_name: null, assignee: null, assigned_membership_id: null, team_id: null, team_name: null, tags: [], custom_fields: {}, next_follow_up_at: null, archived_at: null, row_version: 1, received_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", status_changed_at: "2026-01-01T00:00:00Z", pii_redacted: false };
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["leads.view", "leads.assign", "leads.create", "leads.pii.view"], data_scope: "all", landing_page: "/leads", access_mode: "export_only" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/leads/options") return route.fulfill({ json: { statuses: [], custom_fields: [], sources: [], accounts: [] } });
+    if (path === "/lead-table-preferences") return route.fulfill({ json: { columns: ["name", "company", "email", "phone", "status", "received_at"] } });
+    if (path === "/leads") return route.fulfill({ json: { data: Array.from({ length: 25 }, (_, index) => ({ ...lead, id: `lead-${index}`, name: `Example lead ${index}` })), next_cursor: "next", total: 100 } });
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto("http://127.0.0.1:3000/leads?integration_id=connection&connection=Website");
+  await expect(page.locator(".leads-table tbody tr")).toHaveCount(25);
+  await page.getByRole("checkbox", { name: "Select Example lead 0", exact: true }).check();
+  for (const size of [{ width: 1366, height: 768 }, { width: 1280, height: 600 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    await expect.poll(() => page.evaluate(() => {
+      const main = document.querySelector(".main")!;
+      const table = document.querySelector(".leads-table-area .scroll-area-viewport")!;
+      const pager = document.querySelector(".leads-workspace .pager")!;
+      return {
+        pageOverflows: document.documentElement.scrollHeight > document.documentElement.clientHeight + 1,
+        mainOverflows: main.scrollHeight > main.clientHeight + 1,
+        pagerVisible: pager.getBoundingClientRect().bottom <= window.innerHeight,
+        tableVisible: table.clientHeight >= 80,
+        tableOverflows: table.scrollHeight > table.clientHeight,
+      };
+    })).toEqual({ pageOverflows: false, mainOverflows: false, pagerVisible: true, tableVisible: true, tableOverflows: true });
+    const table = page.getByRole("region", { name: "Leads table", exact: true });
+    await table.evaluate(element => { element.scrollTop = 100; });
+    await expect.poll(() => table.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  }
+  await page.goto("http://127.0.0.1:3000/users");
+  await expect(page.locator(".layout")).toHaveCSS("overflow", "visible");
+});
+
+test("working hours supports day selection, per-day hours and saving on mobile", async ({ page }, testInfo) => {
+  let savedDays: Record<string, { start: string; end: string }> | null = null;
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["settings.view", "settings.manage"], data_scope: "all", landing_page: "/settings/work-schedule", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "Asia/Kolkata", status: "active" } });
+    if (path === "/organizations/work-schedule") {
+      if (route.request().method() === "PUT") {
+        savedDays = route.request().postDataJSON().days;
+        return route.fulfill({ json: { days: savedDays, timezone: "Asia/Kolkata", configured: true } });
+      }
+      return route.fulfill({ json: { days: savedDays || {}, timezone: "Asia/Kolkata", configured: savedDays !== null } });
+    }
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("http://127.0.0.1:3000/settings/work-schedule");
+  const schedule = page.locator("#work-schedule");
+  const preview = page.getByRole("complementary", { name: "Weekly schedule preview" });
+  const save = schedule.getByRole("button", { name: "Save working hours" });
+  await expect(schedule.getByRole("checkbox")).toHaveCount(7);
+  await expect(schedule.getByRole("checkbox", { name: "Monday", exact: true })).toBeChecked();
+  await expect(schedule.getByRole("checkbox", { name: "Saturday", exact: true })).not.toBeChecked();
+  await expect(preview).toContainText("5 working days");
+  await expect(schedule.locator(".work-schedule-timezone")).toHaveText("Asia/Kolkata");
+  await schedule.screenshot({ path: testInfo.outputPath("working-hours-desktop.png") });
+  await schedule.getByRole("checkbox", { name: "Saturday", exact: true }).check();
+  await schedule.getByLabel("Start time", { exact: true }).fill("10:00");
+  await schedule.getByLabel("End time", { exact: true }).fill("09:00");
+  await expect(schedule.getByRole("alert")).toContainText("End time must be later");
+  await expect(save).toBeDisabled();
+  await schedule.getByLabel("End time", { exact: true }).fill("18:00");
+  await expect(preview).toContainText("10:00 - 18:00");
+  await schedule.getByRole("button", { name: "Different hours by day", exact: true }).click();
+  await schedule.getByLabel("Saturday end", { exact: true }).fill("14:00");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await schedule.screenshot({ path: testInfo.outputPath("working-hours-mobile.png") });
+  await save.click();
+  await expect(schedule.getByText("All changes saved", { exact: true })).toBeVisible();
+  expect(savedDays).toEqual({
+    monday: { start: "10:00", end: "18:00" }, tuesday: { start: "10:00", end: "18:00" },
+    wednesday: { start: "10:00", end: "18:00" }, thursday: { start: "10:00", end: "18:00" },
+    friday: { start: "10:00", end: "18:00" }, saturday: { start: "10:00", end: "14:00" },
+  });
+  await page.reload();
+  await expect(schedule.getByLabel("Saturday end", { exact: true })).toHaveValue("14:00");
+  await expect(save).toBeDisabled();
+  for (const day of ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]) {
+    await schedule.getByRole("checkbox", { name: day, exact: true }).uncheck();
+  }
+  await expect(schedule).toContainText("All sign-ins will be treated as after-hours once saved.");
+  await save.click();
+  await expect(schedule.getByText("All changes saved", { exact: true })).toBeVisible();
+  expect(savedDays).toEqual({});
+});
+
+test("working hours preserves read-only access and existing custom hours", async ({ page }) => {
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Viewer", is_owner: false, permissions: ["settings.view"], data_scope: "own", landing_page: "/settings/work-schedule", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/organizations/work-schedule") return route.fulfill({ json: { days: { monday: { start: "09:00:00", end: "17:00:00" }, friday: { start: "10:00:00", end: "14:00:00" } }, timezone: "UTC", configured: true } });
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.goto("http://127.0.0.1:3000/settings/work-schedule");
+  const schedule = page.locator("#work-schedule");
+  await expect(schedule.getByLabel("Friday end", { exact: true })).toHaveValue("14:00");
+  await expect(schedule.getByLabel("Friday end", { exact: true })).toBeDisabled();
+  await expect(schedule.getByRole("checkbox", { name: "Monday", exact: true })).toBeDisabled();
+  await expect(schedule.getByRole("button", { name: "Every day", exact: true })).toBeDisabled();
+  await expect(schedule.getByRole("button", { name: "Save working hours" })).toHaveCount(0);
+  await expect(schedule.getByRole("complementary", { name: "Weekly schedule preview" })).toContainText("2 working days");
+});
+
+test("repeat indicator stays compact and accessible", async ({ page }) => {
+  const lead = { name: "YASH AJAYBHAI CHAVDA", company: "", email: null, phone: "", city: "", state: "", address: "", product: "", enquiry: "", status_id: "new", status: "New", status_color: "#777777", source_provider: "manual", source_record_id: null, source_account_name: null, assignee: null, assigned_membership_id: null, team_id: null, team_name: null, tags: [], custom_fields: {}, next_follow_up_at: null, archived_at: null, row_version: 1, received_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", status_changed_at: "2026-01-01T00:00:00Z", pii_redacted: false };
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["leads.view"], data_scope: "all", landing_page: "/leads", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/leads/options") return route.fulfill({ json: { statuses: [], custom_fields: [], sources: [], accounts: [] } });
+    if (path === "/lead-table-preferences") return route.fulfill({ json: { columns: ["name", "company", "email", "phone", "status_changed_at", "status", "source_name", "received_at"] } });
+    if (path === "/leads") return route.fulfill({ json: { data: [{ ...lead, id: "regular" }, { ...lead, id: "repeated", duplicate_lead_count: 10 }], next_cursor: null, total: 2 } });
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("http://127.0.0.1:3000/leads");
+  const rows = page.locator(".leads-table tbody tr");
+  await expect(rows).toHaveCount(2);
+  const indicator = rows.nth(1).getByRole("img", { name: "Repeated lead: 10" });
+  await expect(indicator).toBeVisible();
+  expect((await rows.nth(1).boundingBox())!.height).toBe((await rows.nth(0).boundingBox())!.height);
+  await indicator.focus();
+  await expect(page.getByRole("tooltip", { name: "Repeated lead: 10" })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(indicator).toBeVisible();
+});
+
 test("selected lead assignment shows and pages all teams inside the dialog", async ({ page }, testInfo) => {
   test.setTimeout(60000);
   const teams = Array.from({ length: 101 }, (_, index) => ({ id: `team-${index + 1}`, name: `Team ${index + 1}`, is_active: true }));

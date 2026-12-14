@@ -405,7 +405,7 @@ th[aria-sort="ascending"] .ui-sort-icon { transform: rotate(180deg); }
 .sidebar .nav-link.active { background: #ffffff26; color: #fff; }
 .sidebar .nav-link.active::before { content: ""; position: absolute; left: -12px; top: 9px; bottom: 9px; width: 4px; border-radius: 0 4px 4px 0; background: #c4b5fd; animation: nav-bar .25s ease-out; }
 .nav-setup-group { display: grid; gap: 2px; min-width: 0; }
-.sidebar .nav-setup-trigger { width: 100%; border: 0; background: transparent; text-align: left; font: inherit; cursor: pointer; }
+.sidebar .nav-setup-trigger { width: 100%; border: 0; background: transparent; text-align: left; font-family: inherit; cursor: pointer; }
 .nav-setup-chevron { display: inline-flex; margin-left: auto; transition: transform .18s ease; }
 .nav-setup-group.open .nav-setup-chevron { transform: rotate(180deg); }
 .nav-setup-links { display: grid; gap: 2px; margin-left: 12px; }

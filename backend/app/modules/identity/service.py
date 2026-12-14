@@ -80,38 +80,46 @@ async def enqueue_after_hours_alert(
         return
 
     recipients = (
-        await connection.execute(
-            text(
-                "SELECT m.display_name,u.email FROM crm.organization_memberships m "
-                "JOIN crm.app_users u ON u.id=m.user_id WHERE m.org_id=:org AND m.status='active' "
-                "AND u.email_verified_at IS NOT NULL "
-                "AND (m.is_owner OR ((EXISTS(SELECT 1 FROM crm.membership_roles mr "
-                "JOIN crm.roles r ON r.org_id=mr.org_id AND r.id=mr.role_id AND r.is_active "
-                "JOIN crm.role_permissions rp ON rp.org_id=r.org_id AND rp.role_id=r.id "
-                "WHERE mr.org_id=m.org_id AND mr.membership_id=m.id AND rp.permission_code='users.manage') "
-                "OR EXISTS(SELECT 1 FROM crm.membership_permission_overrides x "
-                "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id "
-                "AND x.membership_id=m.id AND x.permission_code='users.manage' AND x.allowed AND p.is_delegable)) "
-                "AND NOT EXISTS(SELECT 1 FROM crm.membership_permission_overrides x "
-                "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id "
-                "AND x.membership_id=m.id AND x.permission_code='users.manage' "
-                "AND NOT (x.allowed AND p.is_delegable))))"
-            ),
-            {"org": org},
+        (
+            await connection.execute(
+                text(
+                    "SELECT m.display_name,u.email FROM crm.organization_memberships m "
+                    "JOIN crm.app_users u ON u.id=m.user_id WHERE m.org_id=:org AND m.status='active' "
+                    "AND u.email_verified_at IS NOT NULL "
+                    "AND (m.is_owner OR ((EXISTS(SELECT 1 FROM crm.membership_roles mr "
+                    "JOIN crm.roles r ON r.org_id=mr.org_id AND r.id=mr.role_id AND r.is_active "
+                    "JOIN crm.role_permissions rp ON rp.org_id=r.org_id AND rp.role_id=r.id "
+                    "WHERE mr.org_id=m.org_id AND mr.membership_id=m.id AND rp.permission_code='users.manage') "
+                    "OR EXISTS(SELECT 1 FROM crm.membership_permission_overrides x "
+                    "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id "
+                    "AND x.membership_id=m.id AND x.permission_code='users.manage' AND x.allowed AND p.is_delegable)) "
+                    "AND NOT EXISTS(SELECT 1 FROM crm.membership_permission_overrides x "
+                    "JOIN crm.permissions p ON p.code=x.permission_code WHERE x.org_id=m.org_id "
+                    "AND x.membership_id=m.id AND x.permission_code='users.manage' "
+                    "AND NOT (x.allowed AND p.is_delegable))))"
+                ),
+                {"org": org},
+            )
         )
-    ).mappings().all()
+        .mappings()
+        .all()
+    )
     if not recipients:
         return
 
     employee = (
-        await connection.execute(
-            text(
-                "SELECT m.display_name,u.email FROM crm.organization_memberships m "
-                "JOIN crm.app_users u ON u.id=m.user_id WHERE m.org_id=:org AND m.id=:member"
-            ),
-            {"org": org, "member": employee_id},
+        (
+            await connection.execute(
+                text(
+                    "SELECT m.display_name,u.email FROM crm.organization_memberships m "
+                    "JOIN crm.app_users u ON u.id=m.user_id WHERE m.org_id=:org AND m.id=:member"
+                ),
+                {"org": org, "member": employee_id},
+            )
         )
-    ).mappings().one()
+        .mappings()
+        .one()
+    )
     employee_name = escape(employee["display_name"])
     employee_email = escape(employee["email"])
     org_name = escape(organization_name)
@@ -650,15 +658,19 @@ class IdentityService:
             await audit(connection, org, member, "session.created", member)
             tokens = await self.issue_session(connection, org, member)
             login_context = (
-                await connection.execute(
-                    text(
-                        "SELECT o.name,o.timezone,s.work_schedule,clock_timestamp() AS login_at "
-                        "FROM crm.organizations o JOIN crm.organization_settings s ON s.org_id=o.id "
-                        "WHERE o.id=:org"
-                    ),
-                    {"org": org},
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT o.name,o.timezone,s.work_schedule,clock_timestamp() AS login_at "
+                            "FROM crm.organizations o JOIN crm.organization_settings s ON s.org_id=o.id "
+                            "WHERE o.id=:org"
+                        ),
+                        {"org": org},
+                    )
                 )
-            ).mappings().one()
+                .mappings()
+                .one()
+            )
             await enqueue_after_hours_alert(
                 connection,
                 org,
@@ -711,17 +723,29 @@ class IdentityService:
                     ),
                     {"org": org, "session": session},
                 )
-                await audit(connection, org, row["membership_id"], "session.idle_expired", session)
+                await audit(
+                    connection,
+                    org,
+                    row["membership_id"],
+                    "session.idle_expired",
+                    session,
+                )
             principal_result = None
-            if not expired and csrf is not None and not secrets.compare_digest(
-                bytes(row["csrf_token_hash"]), digest(csrf)
+            if (
+                not expired
+                and csrf is not None
+                and not secrets.compare_digest(
+                    bytes(row["csrf_token_hash"]), digest(csrf)
+                )
             ):
                 raise AccessError(403, "invalid_csrf")
             if not expired:
                 owner, codes, scope, user = await effective_access(
                     connection, org, row["membership_id"]
                 )
-            access_mode = None if expired else await organization_access_mode(connection, org)
+            access_mode = (
+                None if expired else await organization_access_mode(connection, org)
+            )
             if not expired and await connection.scalar(
                 text(
                     "SELECT require_mfa FROM crm.organization_settings WHERE org_id=:org"
@@ -778,12 +802,10 @@ class IdentityService:
         return {
             "session_last_activity_at": row["last_activity_at"].isoformat(),
             "session_warning_at": (
-                row["last_activity_at"]
-                + timedelta(seconds=self.idle_warning_seconds)
+                row["last_activity_at"] + timedelta(seconds=self.idle_warning_seconds)
             ).isoformat(),
             "session_expires_at": (
-                row["last_activity_at"]
-                + timedelta(seconds=self.idle_timeout_seconds)
+                row["last_activity_at"] + timedelta(seconds=self.idle_timeout_seconds)
             ).isoformat(),
             "server_time": row["server_time"].isoformat(),
         }
@@ -818,7 +840,9 @@ class IdentityService:
                         ),
                     ),
                 )
-                if (server_time - activity["last_activity_at"]).total_seconds() >= self.idle_timeout_seconds:
+                if (
+                    server_time - activity["last_activity_at"]
+                ).total_seconds() >= self.idle_timeout_seconds:
                     raise AccessError(401, "idle_session_expired")
                 receipt = await connection.execute(
                     text(
@@ -871,14 +895,18 @@ class IdentityService:
             if activity is None:
                 raise AccessError(401, "idle_session_expired")
             timing = (
-                await connection.execute(
-                    text(
-                        "SELECT last_activity_at,clock_timestamp() AS server_time FROM crm.auth_sessions "
-                        "WHERE org_id=:org AND id=:session AND revoked_at IS NULL"
-                    ),
-                    {"org": principal.org_id, "session": principal.session_id},
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT last_activity_at,clock_timestamp() AS server_time FROM crm.auth_sessions "
+                            "WHERE org_id=:org AND id=:session AND revoked_at IS NULL"
+                        ),
+                        {"org": principal.org_id, "session": principal.session_id},
+                    )
                 )
-            ).mappings().one_or_none()
+                .mappings()
+                .one_or_none()
+            )
             if timing is None:
                 raise AccessError(401, "invalid_session")
             result = {
@@ -916,7 +944,12 @@ class IdentityService:
                             "WHERE s.org_id=:org AND s.id=:session AND t.token_hash=:hash "
                             "AND s.last_activity_at>now()-make_interval(secs=>:timeout) FOR UPDATE OF s,t"
                         ),
-                        {"org": org, "session": session, "hash": digest(token), "timeout": self.idle_timeout_seconds},
+                        {
+                            "org": org,
+                            "session": session,
+                            "hash": digest(token),
+                            "timeout": self.idle_timeout_seconds,
+                        },
                     )
                 )
                 .mappings()

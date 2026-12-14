@@ -74,7 +74,8 @@ async def change_password(body: PasswordChangeInput, request: Request, user: Use
 
 @router.post("/email-verification/request", status_code=204)
 async def request_email_verification(
-    request: Request, user: User,
+    request: Request,
+    user: User,
     idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ):
     service = await public_throttle(
@@ -115,7 +116,8 @@ async def confirm_email_verification(
 
 @router.post("/password-reset/request", status_code=202)
 async def request_password_reset(
-    body: PasswordResetRequest, request: Request,
+    body: PasswordResetRequest,
+    request: Request,
     idempotency_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ):
     service = await public_throttle(

@@ -12,13 +12,13 @@ def upgrade() -> None:
     op.execute(
         "GRANT UPDATE(work_schedule,updated_at) ON crm.organization_settings TO crm_api"
     )
-    op.execute(
-        "GRANT INSERT,DELETE ON crm.session_heartbeat_receipts TO crm_auth"
-    )
+    op.execute("GRANT INSERT,DELETE ON crm.session_heartbeat_receipts TO crm_auth")
     op.execute(
         "GRANT SELECT(org_id,session_id) ON crm.session_heartbeat_receipts TO crm_auth"
     )
 
 
 def downgrade() -> None:
-    raise RuntimeError("Work-time privilege adjustments require a reviewed forward migration")
+    raise RuntimeError(
+        "Work-time privilege adjustments require a reviewed forward migration"
+    )

@@ -3,7 +3,15 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
 Scope = Literal["own", "team", "all"]
 LandingPage = Literal["/", "/leads", "/users", "/settings", "/marketplace", "/account"]
@@ -31,7 +39,9 @@ class HeartbeatInput(Input):
     heartbeat_id: UUID
 
 
-Weekday = Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+Weekday = Literal[
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"
+]
 
 
 class WorkHours(Input):

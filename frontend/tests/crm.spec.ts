@@ -61,6 +61,14 @@ test("sidebar hides scrollbars and reveals more options only while navigation ov
   await page.setViewportSize({ width: 1440, height: 420 });
   await page.goto("http://127.0.0.1:3000/users");
   const sidebar = page.locator(".sidebar");
+  const navigationFont = await sidebar.getByRole("link", { name: "Organization", exact: true }).evaluate(element => {
+    const style = getComputedStyle(element);
+    return { weight: style.fontWeight, size: style.fontSize, family: style.fontFamily };
+  });
+  const setupTrigger = sidebar.getByRole("button", { name: "Workspace setup" });
+  await expect(setupTrigger).toHaveCSS("font-weight", navigationFont.weight);
+  await expect(setupTrigger).toHaveCSS("font-size", navigationFont.size);
+  await expect(setupTrigger).toHaveCSS("font-family", navigationFont.family);
   const viewport = sidebar.locator(".sidebar-scroll");
   const hint = sidebar.getByRole("button", { name: "Show more navigation options" });
   await expect(hint).toBeVisible();

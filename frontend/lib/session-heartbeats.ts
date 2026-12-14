@@ -9,7 +9,9 @@ const DATABASE_VERSION = 1;
 
 function writeTransaction(database: IDBDatabase): IDBTransaction {
   try {
-    return database.transaction(STORE_NAME, "readwrite", { durability: "strict" });
+    return database.transaction(STORE_NAME, "readwrite", {
+      durability: "strict",
+    });
   } catch {
     return database.transaction(STORE_NAME, "readwrite");
   }
@@ -30,34 +32,68 @@ function openDatabase(): Promise<IDBDatabase> {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error("Could not open heartbeat storage"));
-    request.onblocked = () => reject(new Error("Heartbeat storage upgrade is blocked"));
+    request.onerror = () =>
+      reject(request.error || new Error("Could not open heartbeat storage"));
+    request.onblocked = () =>
+      reject(new Error("Heartbeat storage upgrade is blocked"));
   });
 }
 
-export async function listPendingHeartbeats(sessionId: string): Promise<PendingHeartbeat[]> {
+export async function listPendingHeartbeats(
+  sessionId: string,
+): Promise<PendingHeartbeat[]> {
   const database = await openDatabase();
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, "readonly");
-    const request = transaction.objectStore(STORE_NAME).index("session_id").getAll(sessionId);
+    const request = transaction
+      .objectStore(STORE_NAME)
+      .index("session_id")
+      .getAll(sessionId);
     let rows: PendingHeartbeat[] = [];
-    request.onsuccess = () => { rows = request.result as PendingHeartbeat[]; };
-    request.onerror = () => reject(request.error || new Error("Could not read heartbeat queue"));
-    transaction.oncomplete = () => { database.close(); resolve(rows); };
-    transaction.onerror = () => { database.close(); reject(transaction.error || new Error("Could not read heartbeat queue")); };
-    transaction.onabort = () => { database.close(); reject(transaction.error || new Error("Heartbeat queue read was interrupted")); };
+    request.onsuccess = () => {
+      rows = request.result as PendingHeartbeat[];
+    };
+    request.onerror = () =>
+      reject(request.error || new Error("Could not read heartbeat queue"));
+    transaction.oncomplete = () => {
+      database.close();
+      resolve(rows);
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error || new Error("Could not read heartbeat queue"));
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(
+        transaction.error || new Error("Heartbeat queue read was interrupted"),
+      );
+    };
   });
 }
 
-export async function enqueueHeartbeat(sessionId: string): Promise<PendingHeartbeat> {
+export async function enqueueHeartbeat(
+  sessionId: string,
+): Promise<PendingHeartbeat> {
   const database = await openDatabase();
   const heartbeat = { id: crypto.randomUUID(), session_id: sessionId };
   return new Promise((resolve, reject) => {
     const transaction = writeTransaction(database);
     transaction.objectStore(STORE_NAME).put(heartbeat);
-    transaction.oncomplete = () => { database.close(); resolve(heartbeat); };
-    transaction.onerror = () => { database.close(); reject(transaction.error || new Error("Could not persist heartbeat")); };
-    transaction.onabort = () => { database.close(); reject(transaction.error || new Error("Heartbeat persistence was interrupted")); };
+    transaction.oncomplete = () => {
+      database.close();
+      resolve(heartbeat);
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error || new Error("Could not persist heartbeat"));
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(
+        transaction.error || new Error("Heartbeat persistence was interrupted"),
+      );
+    };
   });
 }
 
@@ -66,8 +102,20 @@ export async function removeHeartbeat(heartbeatId: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = writeTransaction(database);
     transaction.objectStore(STORE_NAME).delete(heartbeatId);
-    transaction.oncomplete = () => { database.close(); resolve(); };
-    transaction.onerror = () => { database.close(); reject(transaction.error || new Error("Could not acknowledge heartbeat")); };
-    transaction.onabort = () => { database.close(); reject(transaction.error || new Error("Heartbeat acknowledgment was interrupted")); };
+    transaction.oncomplete = () => {
+      database.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      database.close();
+      reject(transaction.error || new Error("Could not acknowledge heartbeat"));
+    };
+    transaction.onabort = () => {
+      database.close();
+      reject(
+        transaction.error ||
+          new Error("Heartbeat acknowledgment was interrupted"),
+      );
+    };
   });
 }

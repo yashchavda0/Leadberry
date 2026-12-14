@@ -85,14 +85,18 @@ async def work_schedule(request: Request, user: User):
         request.app.state.database_engine, user.org_id
     ) as connection:
         row = (
-            await connection.execute(
-                text(
-                    "SELECT s.work_schedule,o.timezone FROM crm.organization_settings s "
-                    "JOIN crm.organizations o ON o.id=s.org_id WHERE s.org_id=:org"
-                ),
-                {"org": user.org_id},
+            (
+                await connection.execute(
+                    text(
+                        "SELECT s.work_schedule,o.timezone FROM crm.organization_settings s "
+                        "JOIN crm.organizations o ON o.id=s.org_id WHERE s.org_id=:org"
+                    ),
+                    {"org": user.org_id},
+                )
             )
-        ).mappings().one()
+            .mappings()
+            .one()
+        )
     return {
         "days": row["work_schedule"] or {},
         "timezone": row["timezone"],
@@ -101,9 +105,7 @@ async def work_schedule(request: Request, user: User):
 
 
 @router.put("/work-schedule")
-async def work_schedule_update(
-    body: WorkScheduleInput, request: Request, user: User
-):
+async def work_schedule_update(body: WorkScheduleInput, request: Request, user: User):
     async with tenant_transaction(
         request.app.state.database_engine, user.org_id
     ) as connection:

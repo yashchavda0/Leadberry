@@ -32,9 +32,7 @@ def upgrade() -> None:
         "CREATE POLICY tenant_boundary ON crm.session_heartbeat_receipts "
         "USING(org_id=crm.current_org_id()) WITH CHECK(org_id=crm.current_org_id())"
     )
-    op.execute(
-        "GRANT INSERT,DELETE ON crm.session_heartbeat_receipts TO crm_auth"
-    )
+    op.execute("GRANT INSERT,DELETE ON crm.session_heartbeat_receipts TO crm_auth")
     op.execute(
         "GRANT SELECT(org_id,session_id) ON crm.session_heartbeat_receipts TO crm_auth"
     )

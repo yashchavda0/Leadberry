@@ -624,7 +624,11 @@ async def finish(
                               AND source_record_id=:source_record_id
                             LIMIT 1
                         """),
-                        {"org": org, "account": run["id"], "source_record_id": source_record_id},
+                        {
+                            "org": org,
+                            "account": run["id"],
+                            "source_record_id": source_record_id,
+                        },
                     )
                     if existing_source_id:
                         await connection.execute(text(LEAD_UPSERT), values)
@@ -635,7 +639,11 @@ async def finish(
                                 WHERE org_id=:org AND integration_id=:account
                                   AND source_record_id=:source_record_id
                             """),
-                            {"org": org, "account": run["id"], "source_record_id": source_record_id},
+                            {
+                                "org": org,
+                                "account": run["id"],
+                                "source_record_id": source_record_id,
+                            },
                         )
                         continue
 
@@ -663,7 +671,12 @@ async def finish(
                                 ON CONFLICT(org_id,integration_id,source_record_id) DO UPDATE
                                 SET lead_id=EXCLUDED.lead_id,last_seen_at=now()
                             """),
-                            {"org": org, "lead": classification["lead_id"], "account": run["id"], "source_record_id": source_record_id},
+                            {
+                                "org": org,
+                                "lead": classification["lead_id"],
+                                "account": run["id"],
+                                "source_record_id": source_record_id,
+                            },
                         )
                         accepted += 1
                         await audit(
@@ -696,7 +709,12 @@ async def finish(
                                 VALUES(:org,:lead,:account,:source_record_id,now(),now())
                                 ON CONFLICT(org_id,integration_id,source_record_id) DO NOTHING
                             """),
-                            {"org": org, "lead": row.id, "account": run["id"], "source_record_id": source_record_id},
+                            {
+                                "org": org,
+                                "lead": row.id,
+                                "account": run["id"],
+                                "source_record_id": source_record_id,
+                            },
                         )
                         await route_new_lead(
                             connection, org, run["provider_code"], row.id
@@ -1048,16 +1066,20 @@ async def wait_until_ready(engine) -> None:
 async def claim_email(engine, org: UUID) -> dict | None:
     async with tenant_transaction(engine, org) as connection:
         row = (
-            await connection.execute(
-                text(
-                    "SELECT id,recipient,subject,text_body,html_body,attempt_count FROM crm.email_outbox "
-                    "WHERE org_id=:org AND available_at<=now() AND "
-                    "(status='queued' OR (status='processing' AND lease_until<=now())) "
-                    "ORDER BY available_at,created_at LIMIT 1 FOR UPDATE SKIP LOCKED"
-                ),
-                {"org": org},
+            (
+                await connection.execute(
+                    text(
+                        "SELECT id,recipient,subject,text_body,html_body,attempt_count FROM crm.email_outbox "
+                        "WHERE org_id=:org AND available_at<=now() AND "
+                        "(status='queued' OR (status='processing' AND lease_until<=now())) "
+                        "ORDER BY available_at,created_at LIMIT 1 FOR UPDATE SKIP LOCKED"
+                    ),
+                    {"org": org},
+                )
             )
-        ).mappings().first()
+            .mappings()
+            .first()
+        )
         if row is None:
             return None
         await connection.execute(
@@ -1144,9 +1166,7 @@ async def dispatch_emails(
             continue
         if message is None:
             continue
-        task = asyncio.create_task(
-            deliver_email_safely(engine, org, message, settings)
-        )
+        task = asyncio.create_task(deliver_email_safely(engine, org, message, settings))
         running.add(task)
         task.add_done_callback(running.discard)
         started = True

@@ -230,6 +230,7 @@ export type Team = {
   name: string;
   is_active: boolean;
   membership_ids: string[];
+  routing_membership_ids: string[];
 };
 export type Status = {
   id: string;

@@ -1,7 +1,9 @@
 import asyncio
 from datetime import datetime, timezone
 from io import BytesIO
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
+from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Request
@@ -11,12 +13,19 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE, Cell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet
+from reportlab.platypus import BaseDocTemplate, Frame, FrameBreak, PageTemplate, Paragraph, Spacer
 from sqlalchemy import text
 
 from ..identity.dependencies import User
 from ..identity.service import AccessError, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
+from .form_schema import LeadFormSchema, field_value, field_visible
+from .forms import current_form
 from .queries import JOINS, access, fields, lead_payload
+from .routes import get_lead
 
 router = APIRouter(prefix="/api/v1", tags=["Leads"])
 EXPORT_LIMIT = 50_000
@@ -68,6 +77,119 @@ def value_cell(sheet, value, zone: ZoneInfo) -> Cell | None:
     if isinstance(value, (list, tuple)):
         return text_cell(sheet, ", ".join(str(item) for item in value))
     return text_cell(sheet, str(value))
+
+
+def single_lead_sections(lead: dict, definition: LeadFormSchema, pii: bool):
+    form_fields = {f"{field.source}:{field.key}": field for field in definition.fields}
+    sensitive = {"phone", "email", "address", "enquiry"}
+    sections = []
+    for section in definition.sections:
+        rows = []
+        for key in section.fields:
+            field = form_fields[key]
+            if not pii and (field.source == "custom" or field.key in sensitive):
+                continue
+            if field_visible(field, form_fields, lead):
+                rows.append((field.label, field_value(key, lead)))
+        if rows:
+            sections.append((section.label, rows))
+    return sections
+
+
+def single_lead_excel(sections, zone: ZoneInfo) -> bytes:
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Lead details")
+    sheet.column_dimensions["A"].width = 28
+    sheet.column_dimensions["B"].width = 60
+    for title, rows in sections:
+        heading = text_cell(sheet, title)
+        heading.font = Font(bold=True)
+        sheet.append([heading])
+        for label, value in rows:
+            sheet.append([text_cell(sheet, label), value_cell(sheet, value, zone)])
+        sheet.append([])
+    buffer = BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def single_lead_pdf(sections, zone: ZoneInfo) -> bytes:
+    buffer = BytesIO()
+    width, height = A4
+    margin, gutter = 36, 20
+    column_width = (width - 2 * margin - gutter) / 2
+    frames = [
+        Frame(margin + index * (column_width + gutter), margin, column_width,
+              height - 2 * margin, leftPadding=0, rightPadding=0, topPadding=10, bottomPadding=0)
+        for index in range(2)
+    ]
+    document = BaseDocTemplate(buffer, pagesize=A4, leftMargin=margin, rightMargin=margin,
+                               topMargin=margin, bottomMargin=margin)
+
+    def page_header(canvas, document):
+        if len(sections) == 1:
+            canvas.setFont("Helvetica-Bold", 9)
+            canvas.drawString(margin, height - margin + 2, str(sections[0][0]))
+
+    document.addPageTemplates(PageTemplate(id="lead", frames=frames, onPage=page_header))
+    styles = getSampleStyleSheet()
+    styles["Heading3"].textColor = colors.HexColor("#292449")
+    story = []
+    for index, (title, rows) in enumerate(sections):
+        if index:
+            story.append(FrameBreak())
+        story.append(Paragraph(escape(str(title)), styles["Heading3"]))
+        for label, value in rows:
+            if isinstance(value, datetime):
+                value = value.astimezone(zone).strftime("%Y-%m-%d %H:%M")
+            elif isinstance(value, bool):
+                value = "Yes" if value else "No"
+            elif isinstance(value, (list, tuple)):
+                value = ", ".join(str(item) for item in value)
+            story.append(Paragraph(f"<b>{escape(str(label))}</b>", styles["BodyText"]))
+            text = escape(str(value if value is not None and value != "" else "-"))
+            story.append(Paragraph(text.replace("\n", "<br/>"), styles["BodyText"]))
+            story.append(Spacer(1, 6))
+    if not story:
+        story.append(Paragraph("No lead details available.", styles["BodyText"]))
+    document.build(story)
+    return buffer.getvalue()
+
+
+@router.get("/leads/{lead_id}/export")
+async def export_single_lead(
+    lead_id: UUID, request: Request, user: User, format: Literal["pdf", "xlsx"] = "pdf"
+):
+    resources = request.app.state.process_resources
+    await resources.acquire_export()
+    try:
+        async with access(request, user, "leads.download") as (connection, current):
+            if "leads.view" not in current.permissions:
+                raise AccessError(403, "permission_denied")
+            lead = await get_lead(connection, current, lead_id)
+            form = await current_form(connection, current.org_id)
+            definition = LeadFormSchema.model_validate(form["definition"])
+            sections = single_lead_sections(lead, definition, "leads.pii.view" in current.permissions)
+            try:
+                timezone_name = await connection.scalar(
+                    text("SELECT timezone FROM crm.organizations WHERE id=:org"),
+                    {"org": current.org_id},
+                )
+                zone = ZoneInfo(timezone_name or "UTC")
+            except (ZoneInfoNotFoundError, ValueError):
+                zone = ZoneInfo("UTC")
+            await audit(connection, current.org_id, current.member_id, "lead.downloaded", lead_id)
+        content = await resources.run_export(
+            single_lead_pdf if format == "pdf" else single_lead_excel, sections, zone
+        )
+        return Response(
+            content,
+            media_type="application/pdf" if format == "pdf" else XLSX,
+            headers={"Content-Disposition": f'attachment; filename="lead-{lead_id}.{format}"',
+                     "Cache-Control": "no-store"},
+        )
+    finally:
+        resources.release_export()
 
 
 def create_lead_workbook(headers: list[str], widths: list[int]):

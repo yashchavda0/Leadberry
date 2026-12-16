@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from ..identity.service import Principal
 from .queries import JOINS, fields, lead_payload, visibility
+from .section_access import restrict_lead_rows
 
 
 class LeadRepository:
@@ -37,7 +38,9 @@ class LeadRepository:
             .mappings()
             .first()
         )
-        return lead_payload(row) if row is not None else None
+        if row is None:
+            return None
+        return lead_payload((await restrict_lead_rows(self.connection, self.principal, [row]))[0])
 
     async def count(self, conditions: list[str], parameters: dict[str, Any]) -> int:
         return int(
@@ -68,4 +71,7 @@ class LeadRepository:
             .mappings()
             .all()
         )
-        return [lead_payload(row) for row in rows]
+        return [
+            lead_payload(row)
+            for row in await restrict_lead_rows(self.connection, self.principal, rows)
+        ]

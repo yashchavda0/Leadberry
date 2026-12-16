@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { ArrowDown, ArrowUp, Eye, Layers, Monitor, Plus, Redo2, Save, Smartphone, Trash2, Undo2, Upload } from "lucide-react";
-import { crm, errorMessage } from "@/lib/crm";
+import { ArrowDown, ArrowUp, ChevronDown, Eye, Layers, Monitor, Plus, Redo2, Save, ShieldCheck, Smartphone, Trash2, Undo2, Upload } from "lucide-react";
+import { crm, errorMessage, type Team } from "@/lib/crm";
 import { type Answers, duplicateLabelFields, FIELD_TYPES, type FieldChangePreview, type FormDraft, type FormField, type FormSchema, identity, isPinned, type OptionMappings } from "@/lib/lead-form";
 import { useSession } from "@/components/Session";
 import { useNotify } from "@/components/Notifications";
+import { useResource } from "@/lib/hooks";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -16,8 +17,9 @@ import FieldChangesDialog from "./FieldChangesDialog";
 import SortableItem from "./SortableItem";
 import SectionFields from "./SectionFields";
 
-export default function FormBuilder({ initial }: { initial: FormDraft }) {
+export default function FormBuilder({ initial, teamId, onDirtyChange, onPublished }: { initial: FormDraft; teamId?: string | null; onDirtyChange?: (dirty: boolean) => void; onPublished?: () => void }) {
   const { can } = useSession();
+  const teams = useResource<{ data: Pick<Team, "id" | "name">[] }>(teamId ? null : "/teams/form-scopes");
   const notify = useNotify();
   const [history, setHistory] = useState<FormSchema[]>([initial.definition]);
   const [cursor, setCursor] = useState(0);
@@ -42,6 +44,10 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
   const section = schema.sections.find(item => item.id === selectedSection) || schema.sections[0];
   const field = schema.fields.find(item => identity(item) === selectedField);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
+
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   useEffect(() => {
     const handler = (event: BeforeUnloadEvent) => { if (dirty) event.preventDefault(); };
@@ -100,6 +106,14 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
     change({ ...schema, sections: [...schema.sections, { id, label: newSection.trim(), fields: [] }] });
     setSelectedSection(id); setSelectedField(""); setNewSection("");
   }
+  function setSectionTeams(nextTeamIds: string[]) {
+    change({
+      ...schema,
+      sections: schema.sections.map(item =>
+        item.id === section.id ? { ...item, team_ids: nextTeamIds } : item,
+      ),
+    });
+  }
   function addField() {
     if (schema.fields.filter(item => item.source === "custom").length >= 200) return notify.warning("You can add up to 200 custom fields.");
     const key = `field_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -141,12 +155,14 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
     if (duplicates.length) {
       throw new Error(`Field name "${duplicates[0]}" is used more than once. Use a unique name.`);
     }
-    const result = await crm<{ version: number }>("/lead-form/draft", { method: "PUT", body: JSON.stringify({ version, definition }) });
+    const scope = teamId ? `?team_id=${teamId}` : "";
+    const result = await crm<{ version: number }>(`/lead-form/draft${scope}`, { method: "PUT", body: JSON.stringify({ version, definition }) });
     setVersion(result.version); setSaved(JSON.stringify(schema));
     return result.version;
   }
   async function previewChanges(option_mappings: OptionMappings) {
-    return crm<FieldChangePreview>("/lead-form/field-changes/preview", { method: "POST", body: JSON.stringify({ option_mappings }) });
+    const scope = teamId ? `?team_id=${teamId}` : "";
+    return crm<FieldChangePreview>(`/lead-form/field-changes/preview${scope}`, { method: "POST", body: JSON.stringify({ option_mappings }) });
   }
   async function startPublish() {
     setBusy(true);
@@ -168,14 +184,17 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
     setBusy(true);
     try {
       if (type === "discard") {
-        if (version) await crm("/lead-form/discard", { method: "POST", body: JSON.stringify({ version }) });
-        const latest = await crm<FormDraft>("/lead-form/draft");
+        const scope = teamId ? `?team_id=${teamId}` : "";
+        if (version) await crm(`/lead-form/discard${scope}`, { method: "POST", body: JSON.stringify({ version }) });
+        const latest = await crm<FormDraft>(`/lead-form/draft${scope}`);
         setHistory([latest.definition]); setCursor(0); setSaved(JSON.stringify(latest.definition)); setVersion(latest.version); setSelectedSection("lead"); setSelectedField("");
       } else {
         const savedVersion = dirty || !version ? await saveDraft() : version;
         if (type === "publish") {
-          const result = await crm<{ version: number; revision: number }>("/lead-form/publish", { method: "POST", body: JSON.stringify({ version: savedVersion, option_mappings: mappings, retire: review?.retiring.map(item => item.field_key) ?? [] }) });
+          const scope = teamId ? `?team_id=${teamId}` : "";
+          const result = await crm<{ version: number; revision: number }>(`/lead-form/publish${scope}`, { method: "POST", body: JSON.stringify({ version: savedVersion, option_mappings: mappings, retire: review?.retiring.map(item => item.field_key) ?? [] }) });
           setVersion(result.version); setRevision(result.revision); setReview(null); setMappings({});
+          onPublished?.();
         }
       }
       setConfirmation(null); notify.success(type === "publish" ? "Lead form published." : type === "discard" ? "Published layout restored." : "Draft saved.");
@@ -188,7 +207,7 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
       <Button variant="outline" onClick={() => setPreview(!preview)} aria-pressed={preview}><Eye size={16} />Preview</Button>
       {can("settings.manage") && <><Button variant="outline" disabled={!editable || !dirty && Boolean(version)} onClick={() => void action("save")}><Save size={16} />Save draft</Button><Button disabled={!editable} onClick={() => void startPublish()}><Upload size={16} />Publish</Button></>}
     </div></header>
-    {confirmation && <ConfirmDialog title={confirmation === "publish" ? "Publish lead form?" : "Discard draft changes?"} message={confirmation === "publish" ? `${schema.sections.length} sections and ${schema.fields.length} fields will become available to all authorized lead users. Existing answers will be preserved.` : "Restore the published layout. Unpublished changes will be lost."} confirmLabel={confirmation === "publish" ? "Publish form" : "Discard changes"} tone="primary" busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => void action(confirmation)} />}
+    {confirmation && <ConfirmDialog title={confirmation === "publish" ? "Publish lead form?" : "Discard draft changes?"} message={confirmation === "publish" ? `${schema.sections.length} sections and ${schema.fields.length} fields will be published for authorized users according to form and section access. Existing answers will be preserved.` : "Restore the published layout. Unpublished changes will be lost."} confirmLabel={confirmation === "publish" ? "Publish form" : "Discard changes"} tone="primary" busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => void action(confirmation)} />}
     {review && <FieldChangesDialog review={review} schema={schema} mappings={mappings} busy={busy} onRemap={mapped => void remap(mapped)} onConfirm={() => void action("publish")} onCancel={() => setReview(null)} />}
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dropped}>
       <div ref={workspaceRef} className={`form-builder-workspace${preview ? " is-preview" : ""}${field ? " has-selected-field" : ""}`} style={preview ? undefined : { "--builder-right": `${rightWidth}px` } as React.CSSProperties}>
@@ -205,6 +224,26 @@ export default function FormBuilder({ initial }: { initial: FormDraft }) {
             <div className="builder-canvas-heading"><input className="builder-section-name" aria-label="Section name" value={section.label} maxLength={80} disabled={!editable} onChange={event => change({ ...schema, sections: schema.sections.map(item => item.id === section.id ? { ...item, label: event.target.value } : item) })} />
               {section.id !== "lead" && <Button variant="ghost" size="icon" title="Remove empty section" aria-label="Remove empty section" disabled={!editable || section.fields.length > 0} onClick={() => { change({ ...schema, sections: schema.sections.filter(item => item.id !== section.id) }); setSelectedSection("lead"); }}><Trash2 size={16} /></Button>}
             </div>
+            {!teamId && section.id !== "lead" && can("settings.manage") && <details key={section.id} className="form-section-team-access">
+              <summary className="section-access-heading">
+                <span className="section-access-icon" aria-hidden="true"><ShieldCheck size={18} /></span>
+                <strong>Section access</strong>
+                <span className={`section-access-summary${section.team_ids?.length ? " is-restricted" : ""}`} aria-live="polite">{section.team_ids?.length ? `${section.team_ids.length} selected` : "All teams"}</span>
+                <ChevronDown className="section-access-chevron" size={18} aria-hidden="true" />
+              </summary>
+              <fieldset className="section-access-content" disabled={!editable}>
+              <legend>Teams that can access this section</legend>
+              <p className="section-access-message">Select teams to restrict access. With no teams selected, all teams can access it.</p>
+              {teams.loading && <p className="section-access-message" role="status">Loading teams…</p>}
+              {!teams.loading && !teams.error && !teams.data?.data.length && <p className="section-access-message">No active teams available.</p>}
+              <div className="section-access-teams">{(teams.data?.data || []).map(team => {
+                const selected = (section.team_ids || []).includes(team.id);
+                return <label key={team.id} className={`section-access-team${selected ? " is-selected" : ""}`}><input type="checkbox" checked={selected} onChange={event => setSectionTeams(event.target.checked ? [...new Set([...(section.team_ids || []), team.id])] : (section.team_ids || []).filter(id => id !== team.id))} /><span>{team.name}</span></label>;
+              })}</div>
+              {teams.error && <span className="section-access-message" role="alert">{teams.error}</span>}
+              {Boolean(section.team_ids?.length) && <div className="section-access-footer"><span>Removing the last team makes this section available to all teams.</span><button type="button" onClick={() => setSectionTeams([])}>Allow all teams</button></div>}
+              </fieldset>
+            </details>}
             <SortableContext items={section.fields} strategy={verticalListSortingStrategy}><div className="builder-field-list">{section.fields.map((key, index) => {
               const field = schema.fields.find(item => identity(item) === key);
               if (!field) return null;

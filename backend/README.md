@@ -250,6 +250,15 @@ bootstrap command; never use the application runtime role. See
 | GET, POST | `/teams`           | List teams or Owner-only creation      |
 | PUT       | `/teams/{team_id}` | Owner-only team/membership replacement |
 
+In Workspace setup, a settings manager can restrict sections of the organization
+lead form to selected teams. An empty team selection makes a section available
+to all teams; Lead details remains shared. Publish the form to activate changes.
+Team members see their team's sections; owners and settings managers can manage
+the form. Dedicated team forms remain a separate option.
+Publish a dedicated team form before activating it. Multiple teams can have
+their dedicated forms active simultaneously; each team uses its own active form
+or falls back to the organization form, not both at once.
+
 ### Dashboard and health
 
 | Method | Path                            | Purpose                                                  |

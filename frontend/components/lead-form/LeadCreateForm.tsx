@@ -15,13 +15,13 @@ import SectionFields from "./SectionFields";
 
 export default function LeadCreateForm() {
   const { can, identity } = useSession();
-  const published = useResource<PublishedForm>("/lead-form");
+  const [team, setTeam] = useState("");
+  const published = useResource<PublishedForm>(team ? `/lead-form?team_id=${team}` : "/lead-form");
   const options = useResource<{ statuses: (Status & { required_fields?: string[]; is_default?: boolean })[] }>("/leads/options");
   const [values, setValues] = useState<Answers>({});
   const [sectionId, setSectionId] = useState("lead");
   const [statusId, setStatusId] = useState("");
   const [assignee, setAssignee] = useState(identity?.membership_id || "");
-  const [team, setTeam] = useState("");
   const [source, setSource] = useState("manual");
   const [followUp, setFollowUp] = useState("");
   const [busy, setBusy] = useState(false);
@@ -82,7 +82,8 @@ export default function LeadCreateForm() {
       <Field label="Status"><select className="select" aria-label="Status" value={selectedStatusId} disabled={busy} onChange={event => setStatusId(event.target.value)}>{options.data?.statuses.map(status => <option key={status.id} value={status.id}>{status.name}</option>)}</select></Field>
       <Field label="Next follow-up"><input className="input" type="datetime-local" value={followUp} disabled={busy} onChange={event => setFollowUp(event.target.value)} required={required.includes("next_follow_up_at")} /></Field>
       <Field label="Source"><input className="input" value={source} pattern="(?:[a-z0-9_]|-){1,100}" maxLength={100} disabled={busy} onChange={event => setSource(event.target.value)} /></Field>
-      {can("leads.assign") && <><LeadAssignmentPicker path="/leads/assignees" label="Assigned user" value={assignee} initialLabel={assignee === identity?.membership_id ? "Me" : undefined} onChange={setAssignee} /><LeadAssignmentPicker path="/teams" label="Assigned team" value={team} emptyLabel="No team" onChange={setTeam} /></>}
+      {can("leads.assign") && <LeadAssignmentPicker path="/leads/assignees" label="Assigned user" value={assignee} initialLabel={assignee === identity?.membership_id ? "Me" : undefined} onChange={setAssignee} />}
+      {can("leads.view") && <LeadAssignmentPicker path={can("leads.assign") ? "/teams" : "/teams/mine"} label="Assigned team" value={team} emptyLabel="No team" onChange={setTeam} />}
     </div></details>
     <footer className="form-actions"><Button type="button" variant="outline" disabled={busy} onClick={() => { if (!dirty || window.confirm("Discard this unsaved lead?")) router.push("/leads"); }}>Cancel</Button><Button type="submit" value="another" variant="outline" disabled={busy}>Create &amp; add another</Button><Button type="submit" disabled={busy}><Check size={16} />{busy ? "Creating..." : "Create lead"}</Button></footer>
   </form>;

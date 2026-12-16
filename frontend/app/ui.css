@@ -455,6 +455,44 @@ th[aria-sort="ascending"] .ui-sort-icon { transform: rotate(180deg); }
   .topbar-user-text, .topbar-title small, .topbar-new { display: none; }
 }
 
+.form-scope-panel { display: flex; flex-wrap: wrap; gap: 16px 24px; align-items: center; margin-bottom: 12px; padding: 16px 20px; border: 1px solid #e8e3f2; border-radius: 12px; background: #fff; box-shadow: 0 2px 8px #2e106508; }
+.form-scope-intro { display: flex; flex: 0 1 210px; align-items: center; gap: 12px; }
+.form-scope-icon, .section-access-icon { display: grid; flex: 0 0 auto; place-items: center; width: 38px; height: 38px; border-radius: 11px; background: #f0ebff; color: var(--primary-dark); }
+.form-scope-intro h2 { margin: 0; font-size: 14px; font-weight: 700; }
+.form-scope-intro p, .form-scope-status p { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.form-scope-content { display: flex; flex: 1 1 500px; flex-wrap: wrap; align-items: end; gap: 12px 20px; min-width: 0; }
+.form-scope-selector { display: grid; flex: 1 1 220px; gap: 5px; max-width: 360px; color: #475569; font-size: 12px; font-weight: 700; }
+.form-scope-selector .select { width: 100%; }
+.form-scope-status { display: flex; flex: 2 1 300px; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-width: 0; }
+.form-scope-status-copy { flex: 1 1 220px; min-width: 0; }
+.form-scope-badge, .section-access-summary { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; background: #f3f4f6; color: #475569; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.form-scope-badge.is-active { background: #ecfdf5; color: #047857; }
+.form-section-team-access { min-width: 0; margin: 0 0 20px; border: 1px solid #e7e2f1; border-radius: 12px; background: #fcfbff; }
+.section-access-heading { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; list-style: none; }
+.section-access-heading::-webkit-details-marker { display: none; }
+.section-access-heading:focus-visible { outline: 2px solid #a78bfa; outline-offset: 2px; border-radius: 10px; }
+.section-access-heading strong { flex: 1; color: #292449; font-size: 13px; }
+.section-access-chevron { flex: 0 0 auto; color: var(--muted); transition: transform .15s; }
+.form-section-team-access[open] .section-access-chevron { transform: rotate(180deg); }
+.section-access-content { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0 14px 14px; border: 0; }
+.section-access-content legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.section-access-message { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.section-access-summary.is-restricted { background: #ede9fe; color: var(--primary-dark); }
+.section-access-teams { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 8px; }
+.section-access-team { display: flex; align-items: center; gap: 9px; min-width: 0; min-height: 42px; padding: 9px 11px; border: 1px solid #e5e7eb; border-radius: 8px; background: #fff; color: #374151; font-size: 13px; cursor: pointer; }
+.section-access-team:hover { border-color: #c4b5fd; }
+.section-access-team.is-selected { border-color: #a78bfa; background: #f5f3ff; color: #5b21b6; }
+.section-access-team:focus-within { outline: 2px solid #a78bfa; outline-offset: 2px; }
+.section-access-team input { flex: 0 0 auto; accent-color: var(--primary); }
+.section-access-team span { overflow-wrap: anywhere; }
+.section-access-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.section-access-footer button { padding: 2px 0; border: 0; background: none; color: var(--primary-dark); font: inherit; font-weight: 700; cursor: pointer; }
+.section-access-content:disabled .section-access-team, .section-access-content:disabled .section-access-footer button { cursor: not-allowed; opacity: .65; }
+@media (max-width: 700px) {
+  .form-scope-panel { padding: 14px; }
+  .form-scope-selector { max-width: none; }
+}
+
 /* Lead reports */
 .report-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: #fff; }
 .date-range-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }

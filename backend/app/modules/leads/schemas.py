@@ -1,5 +1,6 @@
 import math
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, EmailStr, Field, field_validator
@@ -99,3 +100,7 @@ class TeamInput(Input):
     is_active: bool = True
     membership_ids: list[UUID] = Field(default_factory=list, max_length=200)
     routing_membership_ids: list[UUID] | None = Field(default=None, max_length=200)
+
+
+class TeamFormAssignmentInput(Input):
+    form_scope: Literal["default", "team"]

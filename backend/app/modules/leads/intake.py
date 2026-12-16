@@ -21,8 +21,9 @@ from ..identity.service import (
 )
 from .queries import access
 from .assignment_rules import route_new_lead
-from .routes import apply_status_rules
+from .routes import apply_status_rules, validate_custom_field_values
 from .matching import classify_contact, queue_enquiry_review, record_new_enquiry
+from .forms import validate_form_answers
 from ...core.phone import normalize_phone
 
 router = APIRouter(prefix="/api/v1/intake", tags=["Website intake"])
@@ -32,6 +33,7 @@ SECRET_PATTERN = re.compile(r"^[A-Za-z0-9_-]{43}$")
 
 class KeyInput(Input):
     name: str = Field(min_length=1, max_length=100)
+    team_id: UUID | None = None
 
     @field_validator("name")
     @classmethod
@@ -50,6 +52,7 @@ class WebsiteLead(Input):
     state: str = Field(default="", max_length=100)
     product: str = Field(default="", max_length=200)
     enquiry: str = Field(default="", max_length=10000)
+    custom_fields: dict[str, str | int | float | bool | list[str] | None] = Field(default_factory=dict, max_length=250)
 
     @field_validator("name")
     @classmethod
@@ -71,16 +74,39 @@ def require_key_manager(current) -> None:
         raise AccessError(403, "intake_management_requires_full_lead_access")
 
 
+@router.get("/teams")
+async def intake_teams(request: Request, user: User):
+    async with access(request, user, "api_keys.manage") as (connection, current):
+        require_key_manager(current)
+        rows = (
+            await connection.execute(
+                text(
+                    "SELECT id,name,is_active FROM crm.teams "
+                    "WHERE org_id=:org AND is_active ORDER BY name,id"
+                ),
+                {"org": current.org_id},
+            )
+        ).mappings().all()
+        return {"data": [dict(row) for row in rows]}
+
+
 @router.post("/keys", status_code=201)
 async def create_key(body: KeyInput, request: Request, user: User):
     async with access(request, user, "api_keys.manage") as (connection, current):
         require_key_manager(current)
         key_id = uuid4()
         secret = secrets.token_urlsafe(32)
+        if body.team_id is not None:
+            team_exists = await connection.scalar(
+                text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"),
+                {"org": current.org_id, "team": body.team_id},
+            )
+            if team_exists is None:
+                raise AccessError(422, "invalid_team")
         await connection.execute(
             text(
-                "INSERT INTO crm.intake_keys(org_id,id,name,secret_hash,created_by) "
-                "VALUES(:org,:id,:name,:hash,:member)"
+                "INSERT INTO crm.intake_keys(org_id,id,name,secret_hash,created_by,team_id) "
+                "VALUES(:org,:id,:name,:hash,:member,:team)"
             ),
             {
                 "org": current.org_id,
@@ -88,6 +114,7 @@ async def create_key(body: KeyInput, request: Request, user: User):
                 "name": body.name,
                 "hash": hashlib.sha256(secret.encode()).digest(),
                 "member": current.member_id,
+                "team": body.team_id,
             },
         )
         await audit(
@@ -113,7 +140,7 @@ async def list_keys(
             (
                 await connection.execute(
                     text(
-                        "SELECT id,name,created_at,revoked_at FROM crm.intake_keys WHERE org_id=:org "
+                        "SELECT id,name,team_id,created_at,revoked_at FROM crm.intake_keys WHERE org_id=:org "
                         "AND (CAST(:after AS uuid) IS NULL OR id>:after) ORDER BY id LIMIT :limit"
                     ),
                     {"org": current.org_id, "after": after, "limit": limit + 1},
@@ -199,7 +226,7 @@ async def submit_lead(
             (
                 await connection.execute(
                     text(
-                        "SELECT secret_hash,created_by,revoked_at,window_started_at,window_count "
+                        "SELECT secret_hash,created_by,team_id,revoked_at,window_started_at,window_count "
                         "FROM crm.intake_keys WHERE org_id=:org AND id=:id FOR UPDATE"
                     ),
                     {"org": org_id, "id": key_id},
@@ -277,6 +304,11 @@ async def submit_lead(
             values.get("phone") or "",
             str(values.get("email") or ""),
         )
+        if classification["kind"] in {"match", "review"}:
+            await validate_form_answers(
+                connection, org_id, request, values,
+                team_id=key["team_id"], require_fields=False,
+            )
         if classification["kind"] == "match":
             lead_id = classification["lead_id"]
             enquiry_id = await record_new_enquiry(
@@ -344,14 +376,29 @@ async def submit_lead(
                 "needs_review": True,
                 "review_id": str(review_id),
             }
+        form_context = await validate_form_answers(
+            connection,
+            org_id,
+            request,
+            values,
+            team_id=key["team_id"],
+        )
+        await validate_custom_field_values(
+            connection,
+            org_id,
+            values.get("custom_fields", {}),
+            team_id=form_context["form_team_id"],
+        )
         values.update(
             org=org_id,
             member=key["created_by"],
             status_id=status_id,
             assigned_membership_id=None,
+            team_id=key["team_id"],
             tags=[],
-            custom_fields={},
             next_follow_up_at=None,
+            form_team_id=form_context["form_team_id"],
+            form_revision=form_context["revision"],
         )
         await apply_status_rules(
             connection, org_id, status_id, values, None, skip_auto_assignment=True
@@ -359,13 +406,14 @@ async def submit_lead(
         lead_id = await connection.scalar(
             text(
                 "INSERT INTO crm.leads(org_id,created_by,name,company,phone,email,city,state,product,enquiry,"
-                "source_provider,status_id,assigned_membership_id,tags,custom_fields,status_changed_at) "
+                "source_provider,status_id,assigned_membership_id,team_id,tags,custom_fields,status_changed_at,form_team_id,form_revision) "
                 "VALUES(:org,:member,:name,:company,:phone,:email,:city,:state,:product,:enquiry,"
-                "'website',:status_id,:assigned_membership_id,:tags,CAST(:custom_fields AS jsonb),now()) RETURNING id"
+                "'website',:status_id,:assigned_membership_id,:team_id,:tags,CAST(:custom_fields AS jsonb),now(),:form_team_id,:form_revision) RETURNING id"
             ),
-            {**values, "email": values["email"] or "", "custom_fields": "{}"},
+            {**values, "email": values["email"] or "", "custom_fields": json.dumps(values.get("custom_fields") or {})},
         )
-        await route_new_lead(connection, org_id, "website", lead_id)
+        if key["team_id"] is None:
+            await route_new_lead(connection, org_id, "website", lead_id)
         await connection.execute(
             text(
                 "INSERT INTO crm.intake_receipts(org_id,key_id,idempotency_key,payload_hash,lead_id) "

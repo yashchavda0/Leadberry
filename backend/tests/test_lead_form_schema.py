@@ -1,8 +1,14 @@
+import asyncio
+import os
+import sys
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 from types import SimpleNamespace
 from uuid import uuid4
 
+import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.modules.leads.form_schema import (
@@ -14,9 +20,12 @@ from app.modules.leads.form_schema import (
     field_visible,
     validate_answer,
 )
+from app.core.settings import Settings
+from app.main import create_app
 from app.modules.leads.routes import apply_status_rules, validate_custom_field_values
-from app.modules.identity.service import AccessError
-from app.modules.leads.forms import validate_form_answers
+from app.modules.identity.service import AccessError, Principal
+from app.modules.leads.forms import form_for_team, validate_form_answers
+from app.modules.leads.section_access import protect_section_update, restrict_lead_rows
 
 
 def test_default_form_keeps_empty_and_filled_fields_together():
@@ -34,6 +43,224 @@ def test_default_form_keeps_empty_and_filled_fields_together():
     assert "custom:budget" in schema.sections[0].fields
     assert "builtin:email" in schema.sections[0].fields
     assert LeadFormSchema.model_validate(schema.model_dump()) == schema
+
+
+@pytest.mark.asyncio
+async def test_new_team_draft_does_not_inherit_organization_section_restrictions(monkeypatch):
+    from app.modules.leads.forms import read_draft
+
+    team_id = uuid4()
+    schema = default_form([]).model_dump(mode="json")
+    schema["sections"].append({
+        "id": "restricted", "label": "Restricted", "fields": [],
+        "team_ids": [str(uuid4())],
+    })
+    result = MagicMock()
+    result.mappings.return_value.first.return_value = None
+    connection = SimpleNamespace(scalar=AsyncMock(return_value=1), execute=AsyncMock(return_value=result))
+    current = SimpleNamespace(org_id=uuid4())
+
+    @asynccontextmanager
+    async def fake_access(*args):
+        yield connection, current
+
+    monkeypatch.setattr("app.modules.leads.forms.access", fake_access)
+    monkeypatch.setattr(
+        "app.modules.leads.forms.current_form",
+        AsyncMock(return_value={"definition": schema}),
+    )
+    draft = await read_draft(None, None, team_id)
+    assert draft["definition"]["sections"][1]["team_ids"] == []
+
+
+def test_team_sections_are_visible_only_to_their_assigned_teams():
+    marketing_team = uuid4()
+    office_team = uuid4()
+    schema = default_form([]).model_dump(mode="json")
+    schema["fields"].extend(
+        [
+            FormField(
+                source="custom",
+                key="field_marketing_notes",
+                label="Marketing notes",
+                field_type="textarea",
+            ).model_dump(mode="json"),
+            FormField(
+                source="custom",
+                key="field_office_notes",
+                label="Office notes",
+                field_type="textarea",
+            ).model_dump(mode="json"),
+        ]
+    )
+    schema["sections"][0]["fields"].remove("builtin:company")
+    schema["sections"].extend(
+        [
+            {
+                "id": "marketing",
+                "label": "Marketing only",
+                "fields": ["custom:field_marketing_notes"],
+                "team_ids": [str(marketing_team)],
+            },
+            {
+                "id": "office",
+                "label": "Office only",
+                "fields": ["builtin:company", "custom:field_office_notes"],
+                "team_ids": [str(office_team)],
+            },
+        ]
+    )
+    assert [
+        section["id"] for section in form_for_team(schema, marketing_team)["sections"]
+    ] == ["lead", "marketing"]
+    assert [section["id"] for section in form_for_team(schema, office_team)["sections"]] == [
+        "lead",
+        "office",
+    ]
+    assert [section["id"] for section in form_for_team(schema, None)["sections"]] == [
+        "lead"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_team_restricted_answers_are_rejected_for_other_team(monkeypatch):
+    team_id = uuid4()
+    schema = default_form([]).model_dump(mode="json")
+    schema["fields"].append(
+        FormField(
+            source="custom",
+            key="field_marketing_notes",
+            label="Marketing notes",
+            field_type="text",
+        ).model_dump(mode="json")
+    )
+    schema["sections"][0]["fields"].remove("builtin:company")
+    schema["sections"].append(
+        {
+            "id": "marketing",
+            "label": "Marketing only",
+            "fields": ["builtin:company", "custom:field_marketing_notes"],
+            "team_ids": [str(team_id)],
+        }
+    )
+    monkeypatch.setattr(
+        "app.modules.leads.forms.current_form",
+        AsyncMock(
+            return_value={
+                "revision": 1,
+                "definition": schema,
+                "form_team_id": None,
+            }
+        ),
+    )
+    request = SimpleNamespace(headers={"X-Lead-Form-Revision": "1"})
+    with pytest.raises(AccessError) as error:
+        await validate_form_answers(
+            None,
+            uuid4(),
+            request,
+            {"name": "Buyer", "custom_fields": {"field_marketing_notes": "secret"}},
+            team_id=uuid4(),
+        )
+    assert error.value.code == "form_section_team_access_required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_team_member", [False, True])
+async def test_team_section_answers_are_redacted_from_lead_payloads(monkeypatch, is_team_member):
+    organization_id = uuid4()
+    member_id = uuid4()
+    team_id = uuid4()
+    schema = default_form([]).model_dump(mode="json")
+    schema["fields"].append(
+        FormField(
+            source="custom",
+            key="field_marketing_notes",
+            label="Marketing notes",
+            field_type="text",
+        ).model_dump(mode="json")
+    )
+    schema["sections"][0]["fields"].remove("builtin:company")
+    schema["sections"].append(
+        {
+            "id": "marketing",
+            "label": "Marketing only",
+            "fields": ["builtin:company", "custom:field_marketing_notes"],
+            "team_ids": [str(team_id)],
+        }
+    )
+    monkeypatch.setattr(
+        "app.modules.leads.section_access.current_form",
+        AsyncMock(
+            return_value={"revision": 1, "definition": schema, "form_team_id": None}
+        ),
+    )
+    connection = SimpleNamespace(
+        scalar=AsyncMock(return_value=team_id if is_team_member else None)
+    )
+    principal = Principal(
+        org_id=organization_id,
+        member_id=member_id,
+        session_id=uuid4(),
+        user_id=uuid4(),
+        is_owner=False,
+        permissions=frozenset({"leads.view"}),
+        data_scope="own",
+    )
+    lead = {
+        "id": uuid4(),
+        "team_id": team_id,
+        "form_team_id": None,
+        "form_revision": 1,
+        "name": "Buyer",
+        "company": "Restricted company",
+        "custom_fields": {"field_marketing_notes": "Restricted notes"},
+    }
+    result = await restrict_lead_rows(connection, principal, [lead])
+    if is_team_member:
+        assert result[0]["company"] == "Restricted company"
+        assert result[0]["custom_fields"]["field_marketing_notes"] == "Restricted notes"
+    else:
+        assert result[0]["company"] == ""
+        assert result[0]["custom_fields"] == {}
+
+
+@pytest.mark.asyncio
+async def test_edit_preserves_hidden_answers_and_rejects_cross_team_writes(monkeypatch):
+    team_id = uuid4()
+    schema = default_form([]).model_dump(mode="json")
+    schema["fields"].append(
+        FormField(source="custom", key="field_private", label="Private").model_dump(mode="json")
+    )
+    schema["sections"][0]["fields"].remove("builtin:company")
+    schema["sections"].append({
+        "id": "private", "label": "Private",
+        "fields": ["builtin:company", "custom:field_private"],
+        "team_ids": [str(team_id)],
+    })
+    monkeypatch.setattr(
+        "app.modules.leads.section_access.current_form",
+        AsyncMock(return_value={"revision": 1, "definition": schema}),
+    )
+    principal = Principal(uuid4(), uuid4(), uuid4(), uuid4(), False, frozenset({"leads.edit"}), "all")
+    stored = {
+        "name": "Buyer", "company": "Confidential", "phone": "", "email": "",
+        "city": "", "state": "", "address": "", "product": "", "enquiry": "",
+        "tags": [], "custom_fields": {"field_private": "Secret"},
+    }
+    query = MagicMock()
+    query.mappings.return_value.one.return_value = stored
+    connection = SimpleNamespace(scalar=AsyncMock(return_value=None), execute=AsyncMock(return_value=query))
+    existing = {"id": uuid4(), "team_id": team_id, "form_team_id": None, "form_revision": 1}
+    values = {**stored, "company": "", "custom_fields": {}, "team_id": team_id}
+    await protect_section_update(connection, principal, existing, values)
+    assert values["company"] == "Confidential"
+    assert values["custom_fields"] == {"field_private": "Secret"}
+
+    values["company"] = "Unauthorized"
+    with pytest.raises(AccessError) as error:
+        await protect_section_update(connection, principal, existing, values)
+    assert error.value.code == "form_section_team_access_required"
 
 
 @pytest.mark.parametrize(
@@ -203,6 +430,192 @@ def test_typed_answers_reject_invalid_values(kind, value, options):
         validate_answer(field, value)
 
 
+def test_team_form_assignment_publish_and_default_fallback():
+    runtime = os.environ.get("TEST_RUNTIME_DATABASE_URL")
+    identity = os.environ.get("TEST_AUTH_DATABASE_URL")
+    admin = os.environ.get("TEST_DATABASE_URL")
+    if not runtime or not identity or not admin:
+        pytest.skip("Requires the disposable PostgreSQL test runner")
+    app = create_app(
+        Settings(
+            database_url=runtime,
+            auth_database_url=identity,
+            app_environment="test",
+        )
+    )
+    options = {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    with TestClient(app, backend_options=options) as client:
+        onboard = client.post(
+            "/api/v1/organizations/onboard",
+            json={
+                "organization_slug": f"team-form-{uuid4()}",
+                "organization_name": "Team Forms",
+                "full_name": "Owner",
+                "email": f"{uuid4()}@example.com",
+                "password": "team-form-password-123",
+            },
+        )
+        assert onboard.status_code == 201, onboard.text
+        client.headers["X-CSRF-Token"] = client.cookies["crm_csrf"]
+        current = client.get("/api/v1/auth/me").json()
+        with psycopg.connect(
+            admin.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
+            connection.execute(
+                "UPDATE crm.app_users SET email_verified_at=now() WHERE id=%s",
+                (current["user_id"],),
+            )
+
+        team = client.post(
+            "/api/v1/teams",
+            json={
+                "name": "Marketing",
+                "is_active": True,
+                "membership_ids": [],
+                "routing_membership_ids": [],
+            },
+        )
+        assert team.status_code == 201, team.text
+        team_id = team.json()["id"]
+
+        unpublished = client.put(
+            f"/api/v1/teams/{team_id}/lead-form",
+            json={"form_scope": "team"},
+        )
+        assert unpublished.status_code == 409, unpublished.text
+
+        default_published = client.get("/api/v1/lead-form")
+        assert default_published.status_code == 200, default_published.text
+
+        team_draft = client.get("/api/v1/lead-form/draft", params={"team_id": team_id})
+        assert team_draft.status_code == 200, team_draft.text
+
+        definition = team_draft.json()["definition"]
+        team_field = FormField(
+            source="custom",
+            key="field_marketing_campaign",
+            label="Campaign",
+            field_type="text",
+            options=[],
+        ).model_dump(mode="json")
+        definition["fields"].append(team_field)
+        definition["sections"][0]["fields"].append("custom:field_marketing_campaign")
+        definition["sections"].append(
+            {"id": "marketing", "label": "Marketing details", "fields": []}
+        )
+        saved = client.put(
+            "/api/v1/lead-form/draft",
+            params={"team_id": team_id},
+            json={"version": team_draft.json()["version"], "definition": definition},
+        )
+        assert saved.status_code == 200, saved.text
+
+        preview = client.post(
+            "/api/v1/lead-form/field-changes/preview",
+            params={"team_id": team_id},
+            json={"option_mappings": {}},
+        )
+        assert preview.status_code == 200, preview.text
+
+        published = client.post(
+            "/api/v1/lead-form/publish",
+            params={"team_id": team_id},
+            json={"version": saved.json()["version"], "option_mappings": {}, "retire": []},
+        )
+        assert published.status_code == 200, published.text
+
+        assigned = client.put(
+            f"/api/v1/teams/{team_id}/lead-form",
+            json={"form_scope": "team"},
+        )
+        assert assigned.status_code == 200, assigned.text
+
+        team_form = client.get(
+            "/api/v1/lead-form",
+            params={"team_id": team_id},
+        )
+        assert team_form.status_code == 200, team_form.text
+        assert team_form.json()["revision"] >= 1
+        assert any(section["id"] == "marketing" for section in team_form.json()["definition"]["sections"])
+        with psycopg.connect(
+            admin.replace("postgresql+psycopg://", "postgresql://")
+        ) as connection:
+            assert connection.execute(
+                "SELECT 1 FROM crm.team_lead_custom_fields WHERE org_id=%s AND team_id=%s AND field_key=%s",
+                (current["organization_id"], team_id, "field_marketing_campaign"),
+            ).fetchone()
+            assert connection.execute(
+                "SELECT 1 FROM crm.lead_custom_fields WHERE org_id=%s AND field_key=%s",
+                (current["organization_id"], "field_marketing_campaign"),
+            ).fetchone() is None
+
+        fallback_team = client.post(
+            "/api/v1/teams",
+            json={
+                "name": "Sales",
+                "is_active": True,
+                "membership_ids": [],
+                "routing_membership_ids": [],
+            },
+        )
+        assert fallback_team.status_code == 201, fallback_team.text
+        fallback_form = client.get(
+            "/api/v1/lead-form",
+            params={"team_id": fallback_team.json()["id"]},
+        )
+        assert fallback_form.status_code == 200, fallback_form.text
+        assert fallback_form.json()["revision"] == default_published.json()["revision"]
+
+        second_id = fallback_team.json()["id"]
+        second_draft = client.get("/api/v1/lead-form/draft", params={"team_id": second_id}).json()
+        second_definition = second_draft["definition"]
+        second_definition["sections"].append(
+            {"id": "sales", "label": "Sales details", "fields": []}
+        )
+        second_saved = client.put(
+            "/api/v1/lead-form/draft",
+            params={"team_id": second_id},
+            json={"version": second_draft["version"], "definition": second_definition},
+        )
+        assert second_saved.status_code == 200, second_saved.text
+        second_published = client.post(
+            "/api/v1/lead-form/publish",
+            params={"team_id": second_id},
+            json={"version": second_saved.json()["version"], "option_mappings": {}, "retire": []},
+        )
+        assert second_published.status_code == 200, second_published.text
+        second_assigned = client.put(
+            f"/api/v1/teams/{second_id}/lead-form", json={"form_scope": "team"}
+        )
+        assert second_assigned.status_code == 200, second_assigned.text
+        second_form = client.get("/api/v1/lead-form", params={"team_id": second_id})
+        first_form = client.get("/api/v1/lead-form", params={"team_id": team_id})
+        assert second_form.status_code == first_form.status_code == 200
+        assert any(section["id"] == "sales" for section in second_form.json()["definition"]["sections"])
+        assert any(section["id"] == "marketing" for section in first_form.json()["definition"]["sections"])
+
+        assert client.put(
+            f"/api/v1/teams/{second_id}/lead-form", json={"form_scope": "default"}
+        ).status_code == 200
+        edited = client.get("/api/v1/lead-form/draft", params={"team_id": second_id}).json()
+        edited["definition"]["sections"].append(
+            {"id": "unpublished", "label": "Unpublished", "fields": []}
+        )
+        saved = client.put(
+            "/api/v1/lead-form/draft", params={"team_id": second_id},
+            json={"version": edited["version"], "definition": edited["definition"]},
+        )
+        assert saved.status_code == 200
+        discarded = client.post(
+            "/api/v1/lead-form/discard", params={"team_id": second_id},
+            json={"version": saved.json()["version"]},
+        )
+        assert discarded.status_code == 200, discarded.text
+        restored = client.get("/api/v1/lead-form/draft", params={"team_id": second_id}).json()
+        assert any(section["id"] == "sales" for section in restored["definition"]["sections"])
+        assert all(section["id"] != "unpublished" for section in restored["definition"]["sections"])
+
+
 def test_hidden_dependency_does_not_reveal_dependent_fields():
     first = FormField(source="custom", key="first", label="First", field_type="boolean")
     second = FormField(
@@ -253,6 +666,26 @@ def test_single_lead_exports_preserve_visible_sections_and_safe_values():
     assert "hidden secret" not in pdf_text
     restricted = single_lead_sections(lead, definition, pii=False)
     assert all(label not in {"Email", "Approved", "Private note"} for _, rows in restricted for label, _ in rows)
+
+
+def test_single_lead_export_omits_team_restricted_sections():
+    from app.modules.leads.export import single_lead_sections
+
+    schema = default_form([]).model_dump(mode="json")
+    schema["sections"][0]["fields"].remove("builtin:company")
+    schema["sections"].append({
+        "id": "private", "label": "Private",
+        "fields": ["builtin:company"], "team_ids": [str(uuid4())],
+    })
+    projected = form_for_team(schema, None)
+    sections = single_lead_sections(
+        {"name": "Buyer", "company": "Secret", "tags": []},
+        LeadFormSchema.model_validate(schema), True,
+        {section["id"] for section in projected["sections"]},
+        {f"{field['source']}:{field['key']}" for field in projected["fields"]},
+    )
+    assert all(title != "Private" for title, _ in sections)
+    assert all(value != "Secret" for _, rows in sections for _, value in rows)
 
 
 def test_single_lead_pdf_handles_long_multiline_values():

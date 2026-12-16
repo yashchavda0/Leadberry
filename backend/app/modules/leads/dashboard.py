@@ -6,6 +6,7 @@ from sqlalchemy import text
 from ..identity.dependencies import User
 from ..identity.service import AccessError
 from .queries import JOINS, access, fields, lead_payload, visibility
+from .section_access import restrict_lead_rows
 from .reports import Range
 
 router = APIRouter(prefix="/api/v1", tags=["Dashboard"])
@@ -315,16 +316,17 @@ async def dashboard(request: Request, user: User, requested: Range):
         )
         recent = []
         if "leads.view" in current.permissions:
+            rows = (
+                await connection.execute(
+                    text(
+                        f"SELECT {fields(current)} {JOINS} WHERE {boundary} ORDER BY l.received_at DESC,l.id DESC LIMIT 5"
+                    ),
+                    parameters,
+                )
+            ).mappings().all()
             recent = [
                 lead_payload(row)
-                for row in (
-                    await connection.execute(
-                        text(
-                            f"SELECT {fields(current)} {JOINS} WHERE {boundary} ORDER BY l.received_at DESC,l.id DESC LIMIT 5"
-                        ),
-                        parameters,
-                    )
-                ).mappings()
+                for row in await restrict_lead_rows(connection, current, rows)
             ]
         return {
             **dict(totals),

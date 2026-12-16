@@ -17,6 +17,7 @@ from .filters import LeadFilters, filter_conditions, lead_filters
 from .form_schema import FormField, validate_answer
 from .forms import validate_form_answers
 from .queries import JOINS, access, fields, lead_payload, visibility
+from .section_access import accessible_team_id, protect_section_update, restrict_lead_rows
 from .schemas import (
     LeadAssignmentInput,
     LeadInput,
@@ -87,7 +88,8 @@ async def get_lead(connection, user: Principal, lead_id: UUID):
     )
     if row is None:
         raise AccessError(404, "lead_not_found")
-    return lead_payload(row)
+    restricted = await restrict_lead_rows(connection, user, [row])
+    return lead_payload(restricted[0])
 
 
 async def validate_references(connection, user: Principal, body: LeadInput) -> UUID:
@@ -138,15 +140,25 @@ def has_value(value) -> bool:
 
 
 async def validate_custom_field_values(
-    connection, org_id: UUID, values: dict, previous: dict | None = None
+    connection,
+    org_id: UUID,
+    values: dict,
+    previous: dict | None = None,
+    team_id: UUID | None = None,
 ) -> None:
     definitions = (
         (
             await connection.execute(
                 text(
-                    "SELECT field_key,label,field_type,options FROM crm.lead_custom_fields WHERE org_id=:org AND is_active"
+                    (
+                        "SELECT field_key,label,field_type,options FROM crm.team_lead_custom_fields "
+                        "WHERE org_id=:org AND team_id=:team AND is_active"
+                        if team_id is not None
+                        else "SELECT field_key,label,field_type,options FROM crm.lead_custom_fields "
+                        "WHERE org_id=:org AND is_active"
+                    )
                 ),
-                {"org": org_id},
+                {"org": org_id, **({"team": team_id} if team_id is not None else {})},
             )
         )
         .mappings()
@@ -307,8 +319,11 @@ async def list_leads(
             .mappings()
             .all()
         )
+        restricted_rows = await restrict_lead_rows(
+            connection, current, rows[:limit]
+        )
         return {
-            "data": [lead_payload(row) for row in rows[:limit]],
+            "data": [lead_payload(row) for row in restricted_rows],
             "next_cursor": (
                 encode_cursor(rows[limit - 1]) if len(rows) > limit else None
             ),
@@ -760,6 +775,7 @@ async def related_leads(
                 await connection.execute(
                     text(
                         "SELECT l.id,l.name,l.company,l.phone,l.email,l.product,l.enquiry,"
+                        "l.team_id,l.form_team_id,l.form_revision,"
                         "l.source_provider,a.name AS source_account_name,l.received_at,l.archived_at,"
                         "l.status_changed_at,s.name AS status,s.color AS status_color,"
                         "m.display_name AS assignee, "
@@ -788,8 +804,13 @@ async def related_leads(
             .mappings()
             .all()
         )
+        protected = await restrict_lead_rows(connection, current, rows[:limit])
         return {
-            "data": [dict(row) for row in rows[:limit]],
+            "data": [
+                {key: value for key, value in row.items()
+                 if key not in {"team_id", "form_team_id", "form_revision"}}
+                for row in protected
+            ],
             "next_cursor": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
         }
 
@@ -797,7 +818,7 @@ async def related_leads(
 @router.get("/leads/{lead_id}/enquiries")
 async def lead_enquiries(lead_id: UUID, request: Request, user: User):
     async with access(request, user, "leads.view") as (connection, current):
-        await get_lead(connection, current, lead_id)
+        lead = await get_lead(connection, current, lead_id)
         rows = (
             (
                 await connection.execute(
@@ -816,9 +837,19 @@ async def lead_enquiries(lead_id: UUID, request: Request, user: User):
             .all()
         )
         pii = "leads.pii.view" in current.permissions
+        protected = await restrict_lead_rows(
+            connection, current,
+            [
+                {**dict(row), "team_id": lead["team_id"],
+                 "form_team_id": lead["form_team_id"], "form_revision": lead["form_revision"]}
+                for row in rows
+            ],
+        )
         return {
             "data": [
-                dict(row) if pii else {**dict(row), "enquiry": None} for row in rows
+                {**dict(row), "product": safe["product"],
+                 "enquiry": safe["enquiry"] if pii else None}
+                for row, safe in zip(rows, protected)
             ]
         }
 
@@ -978,9 +1009,16 @@ async def create(body: LeadInput, request: Request, user: User):
             (body.phone, body.email, body.address, body.enquiry, body.custom_fields)
         ):
             raise AccessError(403, "pii_permission_required")
+        if body.team_id and not await accessible_team_id(connection, current, body.team_id):
+            raise AccessError(403, "team_form_access_required")
         classification = await classify_contact(
             connection, current.org_id, body.phone, str(body.email or "")
         )
+        if classification["kind"] in {"match", "review"}:
+            await validate_form_answers(
+                connection, current.org_id, request, body.model_dump(),
+                team_id=body.team_id, require_fields=False,
+            )
         if classification["kind"] == "match":
             enquiry_id = await record_new_enquiry(
                 connection,
@@ -1030,7 +1068,7 @@ async def create(body: LeadInput, request: Request, user: User):
                 "review_id": str(review_id),
             }
         if (
-            body.assigned_membership_id not in (None, current.member_id) or body.team_id
+            body.assigned_membership_id not in (None, current.member_id)
         ) and "leads.assign" not in current.permissions:
             raise AccessError(403, "assignment_permission_required")
         status = await validate_references(connection, current, body)
@@ -1055,10 +1093,15 @@ async def create(body: LeadInput, request: Request, user: User):
         ):
             raise AccessError(403, "assignment_exceeds_scope")
         values = body.model_dump()
-        await validate_custom_field_values(
-            connection, current.org_id, values["custom_fields"]
+        form_context = await validate_form_answers(
+            connection, current.org_id, request, values, team_id=body.team_id
         )
-        await validate_form_answers(connection, current.org_id, request, values)
+        await validate_custom_field_values(
+            connection,
+            current.org_id,
+            values["custom_fields"],
+            team_id=form_context["form_team_id"],
+        )
         assigned_member = body.assigned_membership_id
         if (
             "leads.assign" not in current.permissions
@@ -1071,15 +1114,17 @@ async def create(body: LeadInput, request: Request, user: User):
             status_id=status,
             assigned_membership_id=assigned_member,
             email=str(body.email or ""),
+            form_team_id=form_context["form_team_id"],
+            form_revision=form_context["revision"],
         )
         await apply_status_rules(connection, current.org_id, status, values, None)
         values["custom_fields"] = json.dumps(values["custom_fields"])
         lead_id = await connection.scalar(
             text(
                 "INSERT INTO crm.leads(org_id,created_by,name,company,phone,email,city,state,address,product,enquiry,"
-                "source_provider,status_id,assigned_membership_id,team_id,tags,custom_fields,next_follow_up_at,status_changed_at) "
+                "source_provider,status_id,assigned_membership_id,team_id,tags,custom_fields,next_follow_up_at,status_changed_at,form_team_id,form_revision) "
                 "VALUES(:org,:member,:name,:company,:phone,:email,:city,:state,:address,:product,:enquiry,"
-                ":source_provider,:status_id,:assigned_membership_id,:team_id,:tags,CAST(:custom_fields AS jsonb),:next_follow_up_at,now()) RETURNING id"
+                ":source_provider,:status_id,:assigned_membership_id,:team_id,:tags,CAST(:custom_fields AS jsonb),:next_follow_up_at,now(),:form_team_id,:form_revision) RETURNING id"
             ),
             values,
         )
@@ -1167,21 +1212,10 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
             hidden = {"phone", "email", "address", "enquiry", "custom_fields"}
         else:
             hidden = set()
-        previous_custom = existing["custom_fields"]
-        previous_values = dict(existing)
+        stored = await protect_section_update(connection, current, existing, values)
+        previous_custom = stored["custom_fields"]
+        previous_values = {**existing, **stored}
         if "leads.pii.view" not in current.permissions:
-            stored = (
-                (
-                    await connection.execute(
-                        text(
-                            "SELECT phone,email,address,enquiry,custom_fields FROM crm.leads WHERE org_id=:org AND id=:id"
-                        ),
-                        {"org": current.org_id, "id": lead_id},
-                    )
-                )
-                .mappings()
-                .one()
-            )
             values.update(
                 phone=stored["phone"],
                 email=stored["email"],
@@ -1189,13 +1223,22 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
                 enquiry=stored["enquiry"],
                 custom_fields=stored["custom_fields"],
             )
-            previous_custom = stored["custom_fields"]
-            previous_values.update(stored)
         await validate_custom_field_values(
-            connection, current.org_id, values["custom_fields"], previous_custom
+            connection,
+            current.org_id,
+            values["custom_fields"],
+            previous_custom,
+            existing["form_team_id"],
         )
         await validate_form_answers(
-            connection, current.org_id, request, values, previous_values
+            connection,
+            current.org_id,
+            request,
+            values,
+            previous_values,
+            team_id=body.team_id,
+            revision=existing["form_revision"],
+            form_team_id=existing["form_team_id"],
         )
         await apply_status_rules(
             connection,
@@ -1210,7 +1253,7 @@ async def replace(lead_id: UUID, body: LeadUpdate, request: Request, user: User)
             member=current.member_id,
             id=lead_id,
             status_id=status,
-            email=str(body.email or ""),
+            email=str(values.get("email") or ""),
         )
         values["custom_fields"] = json.dumps(values["custom_fields"])
         if "leads.pii.view" not in current.permissions:

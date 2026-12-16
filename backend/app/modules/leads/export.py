@@ -16,16 +16,24 @@ from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import BaseDocTemplate, Frame, FrameBreak, PageTemplate, Paragraph, Spacer
+from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
+    FrameBreak,
+    PageTemplate,
+    Paragraph,
+    Spacer,
+)
 from sqlalchemy import text
 
 from ..identity.dependencies import User
 from ..identity.service import AccessError, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
 from .form_schema import LeadFormSchema, field_value, field_visible
-from .forms import current_form
+from .forms import current_form, form_for_team
 from .queries import JOINS, access, fields, lead_payload
 from .routes import get_lead
+from .section_access import accessible_team_id, restrict_lead_rows
 
 router = APIRouter(prefix="/api/v1", tags=["Leads"])
 EXPORT_LIMIT = 50_000
@@ -79,13 +87,21 @@ def value_cell(sheet, value, zone: ZoneInfo) -> Cell | None:
     return text_cell(sheet, str(value))
 
 
-def single_lead_sections(lead: dict, definition: LeadFormSchema, pii: bool):
+def single_lead_sections(
+    lead: dict, definition: LeadFormSchema, pii: bool,
+    visible_sections: set[str] | None = None,
+    visible_fields: set[str] | None = None,
+):
     form_fields = {f"{field.source}:{field.key}": field for field in definition.fields}
     sensitive = {"phone", "email", "address", "enquiry"}
     sections = []
     for section in definition.sections:
+        if visible_sections is not None and section.id not in visible_sections:
+            continue
         rows = []
         for key in section.fields:
+            if visible_fields is not None and key not in visible_fields:
+                continue
             field = form_fields[key]
             if not pii and (field.source == "custom" or field.key in sensitive):
                 continue
@@ -119,19 +135,35 @@ def single_lead_pdf(sections, zone: ZoneInfo) -> bytes:
     margin, gutter = 36, 20
     column_width = (width - 2 * margin - gutter) / 2
     frames = [
-        Frame(margin + index * (column_width + gutter), margin, column_width,
-              height - 2 * margin, leftPadding=0, rightPadding=0, topPadding=10, bottomPadding=0)
+        Frame(
+            margin + index * (column_width + gutter),
+            margin,
+            column_width,
+            height - 2 * margin,
+            leftPadding=0,
+            rightPadding=0,
+            topPadding=10,
+            bottomPadding=0,
+        )
         for index in range(2)
     ]
-    document = BaseDocTemplate(buffer, pagesize=A4, leftMargin=margin, rightMargin=margin,
-                               topMargin=margin, bottomMargin=margin)
+    document = BaseDocTemplate(
+        buffer,
+        pagesize=A4,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=margin,
+        bottomMargin=margin,
+    )
 
     def page_header(canvas, document):
         if len(sections) == 1:
             canvas.setFont("Helvetica-Bold", 9)
             canvas.drawString(margin, height - margin + 2, str(sections[0][0]))
 
-    document.addPageTemplates(PageTemplate(id="lead", frames=frames, onPage=page_header))
+    document.addPageTemplates(
+        PageTemplate(id="lead", frames=frames, onPage=page_header)
+    )
     styles = getSampleStyleSheet()
     styles["Heading3"].textColor = colors.HexColor("#292449")
     story = []
@@ -167,9 +199,26 @@ async def export_single_lead(
             if "leads.view" not in current.permissions:
                 raise AccessError(403, "permission_denied")
             lead = await get_lead(connection, current, lead_id)
-            form = await current_form(connection, current.org_id)
+            form = await current_form(
+                connection,
+                current.org_id,
+                team_id=lead["form_team_id"],
+                revision=lead["form_revision"] if lead["form_revision"] else None,
+            )
+            access_team = await accessible_team_id(
+                connection,
+                current,
+                lead["form_team_id"] or lead["team_id"],
+            )
+            if lead["form_team_id"] is not None and access_team is None:
+                raise AccessError(403, "team_form_access_required")
             definition = LeadFormSchema.model_validate(form["definition"])
-            sections = single_lead_sections(lead, definition, "leads.pii.view" in current.permissions)
+            projected = form_for_team(form["definition"], access_team)
+            sections = single_lead_sections(
+                lead, definition, "leads.pii.view" in current.permissions,
+                {section["id"] for section in projected["sections"]},
+                {f"{field['source']}:{field['key']}" for field in projected["fields"]},
+            )
             try:
                 timezone_name = await connection.scalar(
                     text("SELECT timezone FROM crm.organizations WHERE id=:org"),
@@ -178,15 +227,23 @@ async def export_single_lead(
                 zone = ZoneInfo(timezone_name or "UTC")
             except (ZoneInfoNotFoundError, ValueError):
                 zone = ZoneInfo("UTC")
-            await audit(connection, current.org_id, current.member_id, "lead.downloaded", lead_id)
+            await audit(
+                connection,
+                current.org_id,
+                current.member_id,
+                "lead.downloaded",
+                lead_id,
+            )
         content = await resources.run_export(
             single_lead_pdf if format == "pdf" else single_lead_excel, sections, zone
         )
         return Response(
             content,
             media_type="application/pdf" if format == "pdf" else XLSX,
-            headers={"Content-Disposition": f'attachment; filename="lead-{lead_id}.{format}"',
-                     "Cache-Control": "no-store"},
+            headers={
+                "Content-Disposition": f'attachment; filename="lead-{lead_id}.{format}"',
+                "Cache-Control": "no-store",
+            },
         )
     finally:
         resources.release_export()
@@ -268,7 +325,9 @@ async def _build_lead_export(request, user, filters, resources):
             if pii
             else []
         )
-        headers = [column[1] for column in columns] + [field["label"] for field in custom]
+        headers = [column[1] for column in columns] + [
+            field["label"] for field in custom
+        ]
         widths = [column[2] for column in columns] + [20] * len(custom)
         workbook, sheet = await resources.run_export(
             create_lead_workbook, headers, widths
@@ -288,13 +347,18 @@ async def _build_lead_export(request, user, filters, resources):
                         {
                             **parameters,
                             "limit": BATCH_SIZE,
-                            **({"moment": cursor[0], "last": cursor[1]} if cursor else {}),
+                            **(
+                                {"moment": cursor[0], "last": cursor[1]}
+                                if cursor
+                                else {}
+                            ),
                         },
                     )
                 )
                 .mappings()
                 .all()
             )
+            rows = await restrict_lead_rows(connection, current, rows)
             count += len(rows)
             if count > EXPORT_LIMIT:
                 raise AccessError(422, "lead_export_too_large")
@@ -305,7 +369,11 @@ async def _build_lead_export(request, user, filters, resources):
                 break
             cursor = (rows[-1]["received_at"], rows[-1]["id"])
         await audit(
-            connection, current.org_id, current.member_id, "leads.exported", filters.backfill_id
+            connection,
+            current.org_id,
+            current.member_id,
+            "leads.exported",
+            filters.backfill_id,
         )
     content = await resources.run_export(
         serialize_lead_workbook, workbook, sheet, headers, count
@@ -315,5 +383,8 @@ async def _build_lead_export(request, user, filters, resources):
     return Response(
         content,
         media_type=XLSX,
-        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+        },
     )

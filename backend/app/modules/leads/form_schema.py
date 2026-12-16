@@ -2,6 +2,7 @@ import math
 from datetime import date, datetime, time
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import (
     BaseModel,
@@ -105,6 +106,15 @@ class FormSection(FormModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]*$", max_length=80)
     label: str = Field(min_length=1, max_length=80)
     fields: list[str] = Field(default_factory=list, max_length=210)
+    team_ids: list[UUID] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def valid_team_scope(self):
+        if len(set(self.team_ids)) != len(self.team_ids):
+            raise ValueError("Section team access must be unique")
+        if self.id == "lead" and self.team_ids:
+            raise ValueError("Lead details cannot be restricted to a team")
+        return self
 
 
 class LeadFormSchema(FormModel):

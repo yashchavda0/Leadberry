@@ -65,7 +65,6 @@ function Detail() {
   const requestedTab = searchParams.get("tab");
   const backHref = returnTo === "/leads" || returnTo?.startsWith("/leads?") ? returnTo : "/leads";
   const resource = useResource<Lead>(`/leads/${encodeURIComponent(id)}`);
-  const publishedForm = useResource<PublishedForm>("/lead-form");
   const { can } = useSession();
   const statusOptions = useResource<{ statuses: StatusOption[]; custom_fields: LeadCustomField[] }>(can("leads.edit") ? "/leads/options" : null);
   const statusHistory = useResource<{ data: StatusHistoryEntry[] }>(`/leads/${encodeURIComponent(id)}/status-history`);
@@ -86,6 +85,18 @@ function Detail() {
   const [busy, setBusy] = useState(false);
   const notify = useNotify();
   const lead = resource.data;
+  const formQuery = new URLSearchParams();
+  if (lead?.team_id) formQuery.set("team_id", lead.team_id);
+  if (lead) {
+    formQuery.set("form_scope", lead.form_team_id ? "team" : "organization");
+    if (lead.form_team_id) formQuery.set("form_team_id", lead.form_team_id);
+    if ((lead.form_revision || 0) > 0) formQuery.set("revision", String(lead.form_revision));
+  }
+  const publishedForm = useResource<PublishedForm>(
+    lead
+      ? `/lead-form?${formQuery.toString()}`
+      : null,
+  );
   const isRepeated = Boolean(lead && ((lead.enquiry_count ?? 0) > 1 || (lead.duplicate_lead_count ?? 0) > 1));
   useEffect(() => {
     setActiveTab(["details", "activity", "follow-up", "enquiry", "repeated"].includes(requestedTab || "") ? requestedTab! : "details");

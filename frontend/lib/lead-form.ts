@@ -37,7 +37,12 @@ export type FormField = {
   max_length: number;
   visible_when: Condition | null;
 };
-export type FormSection = { id: string; label: string; fields: string[] };
+export type FormSection = {
+  id: string;
+  label: string;
+  fields: string[];
+  team_ids?: string[];
+};
 export type FormSchema = { fields: FormField[]; sections: FormSection[] };
 export type PublishedForm = { revision: number; definition: FormSchema };
 export type FormDraft = {

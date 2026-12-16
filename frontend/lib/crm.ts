@@ -231,6 +231,8 @@ export type Team = {
   is_active: boolean;
   membership_ids: string[];
   routing_membership_ids: string[];
+  uses_team_form: boolean;
+  form_team_id: string | null;
 };
 export type Status = {
   id: string;
@@ -285,6 +287,8 @@ export type Lead = {
   assignee: string | null;
   team_id: string | null;
   team_name?: string | null;
+  form_team_id?: string | null;
+  form_revision?: number;
   tags: string[];
   custom_fields: Record<string, string | number | boolean | string[] | null>;
   next_follow_up_at: string | null;
@@ -405,6 +409,8 @@ const messages: Record<string, string> = {
     "Complete the required fields for this lead status before saving.",
   lead_form_duplicate_labels:
     "Two fields cannot use the same name. Rename or remove the duplicate field.",
+  team_form_not_published:
+    "Publish this team's dedicated form before activating it.",
   status_tag_limit_reached:
     "This lead already has the maximum number of tags for the status tag to be added.",
   reserved_custom_field_key:

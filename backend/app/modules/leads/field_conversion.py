@@ -124,6 +124,7 @@ async def plan_changes(
     definition: LeadFormSchema,
     mappings: dict[str, dict[str, str | None]],
     lock: bool = False,
+    team_id: UUID | None = None,
 ):
     """Compare the draft with stored fields and compute value conversions plus retiring fields."""
     existing = {
@@ -131,10 +132,15 @@ async def plan_changes(
         for row in (
             await connection.execute(
                 text(
-                    "SELECT field_key,label,field_type,options,is_active FROM crm.lead_custom_fields "
-                    "WHERE org_id=:org"
+                    (
+                        "SELECT field_key,label,field_type,options,is_active FROM crm.team_lead_custom_fields "
+                        "WHERE org_id=:org AND team_id=:team"
+                        if team_id is not None
+                        else "SELECT field_key,label,field_type,options,is_active FROM crm.lead_custom_fields "
+                        "WHERE org_id=:org"
+                    )
                 ),
-                {"org": org_id},
+                {"org": org_id, **({"team": team_id} if team_id is not None else {})},
             )
         ).mappings()
     }
@@ -155,10 +161,12 @@ async def plan_changes(
             await connection.execute(
                 text(
                     "SELECT id,name,custom_fields->CAST(:key AS text) AS value FROM crm.leads "
-                    "WHERE org_id=:org AND custom_fields ? :key ORDER BY id"
+                    "WHERE org_id=:org AND custom_fields ? :key"
+                    + (" AND form_team_id=:team" if team_id is not None else "")
+                    + " ORDER BY id"
                     + (" FOR UPDATE" if lock else "")
                 ),
-                {"org": org_id, "key": key},
+                {"org": org_id, "key": key, **({"team": team_id} if team_id is not None else {})},
             )
         ).mappings()
         for row in rows:

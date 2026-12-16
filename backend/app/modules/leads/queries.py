@@ -65,7 +65,7 @@ def fields(user: Principal) -> str:
         "l.id,l.name,l.company,l.city,l.state,l.product,l.source_provider,l.source_record_id,l.status_id,"
         "l.integration_id,a.name AS source_account_name,l.backfill_id,"
         "s.name AS status,s.color AS status_color,l.assigned_membership_id,m.display_name AS assignee,"
-        "l.team_id,t.name AS team_name,l.tags,l.next_follow_up_at,l.archived_at,l.row_version,l.received_at,l.updated_at,l.status_changed_at,"
+        "l.team_id,t.name AS team_name,l.form_team_id,l.form_revision,l.tags,l.next_follow_up_at,l.archived_at,l.row_version,l.received_at,l.updated_at,l.status_changed_at,"
         "(SELECT count(*) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id) AS enquiry_count,"
         "(SELECT count(*) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id AND e.reviewed_at IS NULL) AS pending_enquiry_count,"
         "(SELECT max(e.received_at) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id) AS latest_enquiry_at,"

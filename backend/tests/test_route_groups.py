@@ -24,12 +24,14 @@ GROUPS = {
         "/auth/email-verification/confirm": {"post"},
         "/auth/password-reset/request": {"post"},
         "/auth/password-reset/confirm": {"post"},
+        "/auth/session/activity": {"post"},
         "/auth/me": {"get"},
         "/auth/profile": {"get", "put"},
     },
     "Organizations": {
         "/organizations/onboard": {"post"},
         "/organizations/me": {"get", "put"},
+        "/organizations/work-schedule": {"get", "put"},
     },
     "Roles and permissions": {
         "/permissions": {"get"},
@@ -38,6 +40,7 @@ GROUPS = {
     },
     "Members and invitations": {
         "/memberships": {"get"},
+        "/memberships/session-activity": {"get"},
         "/memberships/{membership_id}": {"put", "delete"},
         "/memberships/{membership_id}/invitation": {"get"},
         "/invitations": {"post"},
@@ -55,10 +58,20 @@ GROUPS = {
     },
     "Leads": {
         "/leads": {"get", "post"},
+        "/leads/bulk-assignment/selected": {"post"},
+        "/leads/bulk-assignment/unassigned": {"get", "post"},
         "/leads/export": {"get"},
         "/leads/options": {"get"},
         "/leads/assignees": {"get"},
+        "/leads/shareable-users": {"get"},
         "/leads/{lead_id}": {"get", "put"},
+        "/leads/{lead_id}/access": {"get"},
+        "/leads/{lead_id}/access/{membership_id}": {"put", "delete"},
+        "/leads/{lead_id}/assignment": {"put"},
+        "/leads/{lead_id}/enquiries": {"get"},
+        "/leads/{lead_id}/enquiries/{enquiry_id}/review": {"post"},
+        "/leads/{lead_id}/related": {"get"},
+        "/leads/{lead_id}/export": {"get"},
         "/leads/{lead_id}/status-history": {"get"},
         "/leads/{lead_id}/status": {"post"},
         "/leads/{lead_id}/archive": {"post"},
@@ -76,6 +89,13 @@ GROUPS = {
     "Lead activities": {
         "/leads/{lead_id}/activities": {"get", "post"},
     },
+    "Lead forms": {
+        "/lead-form": {"get"},
+        "/lead-form/draft": {"get", "put"},
+        "/lead-form/discard": {"post"},
+        "/lead-form/publish": {"post"},
+        "/lead-form/field-changes/preview": {"post"},
+    },
     "Follow-ups": {
         "/follow-ups": {"get"},
         "/leads/{lead_id}/follow-ups": {"get"},
@@ -85,6 +105,7 @@ GROUPS = {
     },
     "Website intake": {
         "/intake/keys": {"get", "post"},
+        "/intake/teams": {"get"},
         "/intake/keys/{key_id}": {"delete"},
         "/intake/leads": {"post"},
     },
@@ -96,7 +117,10 @@ GROUPS = {
     },
     "Teams": {
         "/teams": {"get", "post"},
+        "/teams/mine": {"get"},
+        "/teams/form-scopes": {"get"},
         "/teams/{team_id}": {"put"},
+        "/teams/{team_id}/lead-form": {"put"},
     },
     "Dashboard": {"/dashboard": {"get"}},
     "Reports": {"/reports/leads": {"get"}, "/reports/leads/export": {"get"}},
@@ -169,6 +193,9 @@ def test_create_and_logout_status_codes_are_preserved(app):
         "/leads/assignees",
         "/leads/00000000-0000-0000-0000-000000000001/status-history",
         "/teams",
+        "/teams/mine",
+        "/teams/form-scopes",
+        "/intake/teams",
         "/dashboard",
         "/marketplace/providers",
         "/marketplace/accounts",
@@ -197,6 +224,7 @@ def test_grouped_routes_still_require_authentication(app, path):
             },
         ),
         ("/teams", {"name": "Team"}),
+        ("/teams/00000000-0000-0000-0000-000000000001/lead-form", {"form_scope": "team"}),
         ("/marketplace/accounts", {"provider_code": "indiamart", "name": "Account"}),
         ("/auth/logout", None),
     ],
@@ -204,7 +232,7 @@ def test_grouped_routes_still_require_authentication(app, path):
 def test_grouped_writes_still_require_csrf(app, path, body):
     client = TestClient(app)
     client.cookies.set("crm_session", "test-token")
-    method = "put" if path == "/organizations/me" else "post"
+    method = "put" if path == "/organizations/me" or path.endswith("/lead-form") else "post"
     response = client.request(method, f"/api/v1{path}", json=body)
     assert response.status_code == 403
     assert response.json()["code"] == "csrf_required"

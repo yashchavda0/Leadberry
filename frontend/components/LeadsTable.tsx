@@ -130,9 +130,9 @@ function renderCell(column: LeadColumn, lead: Lead, href: string, onOpenLead?: (
   }
   switch (column) {
     case "name": {
-      const repeatCount = lead.duplicate_lead_count ?? lead.enquiry_count ?? 1;
+      const repeatCount = lead.duplicate_lead_count ?? 1;
       const repeatLabel = `Repeated lead: ${repeatCount.toLocaleString()}`;
-      return <div className="lead-name-wrap"><Link className="lead-name" href={href} onClick={onOpenLead}>{lead.name}</Link>{((lead.enquiry_count ?? 0) > 1 || (lead.duplicate_lead_count ?? 0) > 1) && <Tip label={repeatLabel}><span className="lead-repeat-badge" role="img" aria-label={repeatLabel} tabIndex={0}><Repeat2 size={13} aria-hidden="true" /><span aria-hidden="true">{compactCount.format(repeatCount)}</span></span></Tip>}{(lead.pending_enquiry_count ?? 0) > 0 && <Tip label="New enquiry"><span className="lead-new-enquiry-badge" role="img" aria-label="New enquiry" tabIndex={0}><MailPlus size={14} aria-hidden="true" /></span></Tip>}</div>;
+      return <div className="lead-name-wrap"><Link className="lead-name" href={href} onClick={onOpenLead}>{lead.name}</Link>{(lead.duplicate_lead_count ?? 0) > 1 && <Tip label={repeatLabel}><span className="lead-repeat-badge" role="img" aria-label={repeatLabel} tabIndex={0}><Repeat2 size={13} aria-hidden="true" /><span aria-hidden="true">{compactCount.format(repeatCount)}</span></span></Tip>}{(lead.pending_enquiry_count ?? 0) > 0 && <Tip label="New enquiry"><span className="lead-new-enquiry-badge" role="img" aria-label="New enquiry" tabIndex={0}><MailPlus size={14} aria-hidden="true" /></span></Tip>}</div>;
     }
     case "company": return lead.company || "-";
     case "city": return lead.city || "-";

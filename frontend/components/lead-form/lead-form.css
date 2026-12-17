@@ -108,6 +108,7 @@
 .lead-detail-tabs { overflow-x: auto; max-width: 100%; flex-wrap: nowrap; }
 .lead-detail-tabs .ui-tabs-trigger { flex: 0 0 auto; }
 .schema-section-nav { display: flex; gap: 8px; overflow-x: auto; padding: 0 0 12px; border-bottom: 1px solid var(--border); }
+.lead-picker-details { display: block; overflow-wrap: anywhere; }
 .schema-section-nav > button { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; font: inherit; font-size: 14px; padding: 10px 12px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; cursor: pointer; }
 .schema-section-nav > button[aria-current] { border-color: #147d64; color: #11664f; }
 .schema-section-nav small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }

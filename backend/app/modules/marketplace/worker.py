@@ -617,21 +617,32 @@ async def finish(
                         ).hexdigest(),
                     )
                     source_record_id = lead.get("source_record_id")
-                    existing_source_id = await connection.scalar(
-                        text("""
-                            SELECT lead_id FROM crm.lead_source_records
-                            WHERE org_id=:org AND integration_id=:account
-                              AND source_record_id=:source_record_id
+                    existing_source = (
+                        (
+                            await connection.execute(
+                                text("""
+                                    SELECT source.lead_id,
+                                       (lead.integration_id=source.integration_id AND
+                                        lead.source_record_id=source.source_record_id) AS is_initial
+                                    FROM crm.lead_source_records source
+                                    JOIN crm.leads lead ON lead.org_id=source.org_id AND lead.id=source.lead_id
+                                    WHERE source.org_id=:org AND source.integration_id=:account
+                                      AND source.source_record_id=:source_record_id
                             LIMIT 1
                         """),
-                        {
-                            "org": org,
-                            "account": run["id"],
-                            "source_record_id": source_record_id,
-                        },
+                                {
+                                    "org": org,
+                                    "account": run["id"],
+                                    "source_record_id": source_record_id,
+                                },
+                            )
+                        )
+                        .mappings()
+                        .first()
                     )
-                    if existing_source_id:
-                        await connection.execute(text(LEAD_UPSERT), values)
+                    if existing_source:
+                        if existing_source["is_initial"]:
+                            await connection.execute(text(LEAD_UPSERT), values)
                         await connection.execute(
                             text("""
                                 UPDATE crm.lead_source_records
@@ -662,6 +673,7 @@ async def finish(
                             enquiry=lead.get("enquiry") or "",
                             source_provider=run["provider_code"],
                             source_record_id=str(source_record_id),
+                            answers=lead,
                         )
                         await connection.execute(
                             text("""

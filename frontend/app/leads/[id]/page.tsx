@@ -4,12 +4,12 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import DOMPurify from "isomorphic-dompurify";
+import { Copy } from "lucide-react";
 import LeadSectionEditor from "@/components/lead-form/LeadSectionEditor";
 import ChoiceControl from "@/components/lead-form/ChoiceControl";
 import LeadAccess from "@/components/leads/LeadAccess";
 import LeadExport from "@/components/leads/LeadExport";
 import RelatedLeads from "@/components/leads/RelatedLeads";
-import RepeatedEnquiries from "@/components/leads/RepeatedEnquiries";
 import { hasAnswer, identity, leadAnswers, visible as fieldVisible, type Answer, type FormSchema, type PublishedForm } from "@/lib/lead-form";
 import FollowUpHistory from "@/components/follow-ups/FollowUpHistory";
 import LeadActivities from "@/components/LeadActivities";
@@ -47,6 +47,8 @@ type LeadEnquiry = {
   created_at: string;
   reviewed_at: string | null;
   reviewed_by: string | null;
+  snapshot_available?: boolean;
+  custom_fields?: { key: string; label: string; value: string | number | boolean | string[] | null }[];
 };
 
 const COMMON_STATUS_COUNT = 12;
@@ -97,7 +99,7 @@ function Detail() {
       ? `/lead-form?${formQuery.toString()}`
       : null,
   );
-  const isRepeated = Boolean(lead && ((lead.enquiry_count ?? 0) > 1 || (lead.duplicate_lead_count ?? 0) > 1));
+  const isRepeated = Boolean(lead && (lead.duplicate_lead_count ?? 0) > 1);
   useEffect(() => {
     setActiveTab(["details", "activity", "follow-up", "enquiry", "repeated"].includes(requestedTab || "") ? requestedTab! : "details");
   }, [id, requestedTab]);
@@ -238,6 +240,7 @@ function Detail() {
           {lead.archived_at && <Badge variant="outline" className="lead-archived-label">Archived</Badge>}
           <div className="lead-detail-actions">
             <Button variant="outline" size="sm" onClick={resource.reload}>Reload</Button>
+            {can("leads.create") && !lead.archived_at && <Button variant="outline" size="sm" asChild><Link href={`/leads/new?copy_from=${encodeURIComponent(lead.id)}`}><Copy size={16} />Copy lead</Link></Button>}
             <LeadExport leadId={lead.id} />
             {can("users.manage") && can("leads.share") && <LeadAccess key={lead.id} leadId={lead.id} />}
             {can(lead.archived_at ? "leads.restore" : "leads.archive") && <Button variant="outline" size="sm" disabled={busy} onClick={archive}>{lead.archived_at ? "Restore" : "Archive"}</Button>}
@@ -340,8 +343,7 @@ function Detail() {
             </div> : <div className="lead-enquiry-heading"><span className="eyebrow">PRODUCT ENQUIRED</span><h2>{lead.product || "Product not specified"}</h2><p className="muted">No enquiry history recorded.</p></div>}
           </div></TabsContent>
           {isRepeated && <TabsContent value="repeated" className="lead-detail-content"><div className="lead-repeat-panel">
-            {(lead.enquiry_count ?? 0) > 1 && <RepeatedEnquiries entries={enquiries.data?.data} loading={enquiries.loading} error={enquiries.error} onRetry={enquiries.reload} onView={() => setActiveTab("enquiry")} restricted={lead.pii_redacted} />}
-            {can("leads.pii.view") ? <RelatedLeads leadId={id} /> : <p className="muted">Contact permission is required to view matching leads.</p>}
+            <RelatedLeads leadId={id} />
           </div></TabsContent>}
         </Tabs>
       </>

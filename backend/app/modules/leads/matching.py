@@ -66,12 +66,19 @@ async def record_new_enquiry(
     enquiry: str,
     source_provider: str,
     source_record_id: str | None = None,
+    answers: dict | None = None,
+    form_team_id: UUID | None = None,
+    form_revision: int | None = None,
+    team_id: UUID | None = None,
 ):
-    await connection.execute(
+    enquiry_id = await connection.scalar(
         text("""
             INSERT INTO crm.lead_enquiries
-              (org_id, lead_id, product, enquiry, source_provider, received_at, created_at, reviewed_at)
-            VALUES(:org, :lead, :product, :enquiry, :source, now(), now(), NULL)
+              (org_id, lead_id, product, enquiry, source_provider, received_at, created_at, reviewed_at,
+               answers, form_team_id, form_revision, team_id)
+            VALUES(:org, :lead, :product, :enquiry, :source, now(), now(), NULL,
+                   CAST(:answers AS jsonb), :form_team_id, :form_revision, :team_id)
+            RETURNING id
         """),
         {
             "org": org_id,
@@ -79,6 +86,12 @@ async def record_new_enquiry(
             "product": product or "",
             "enquiry": enquiry or "",
             "source": source_provider,
+            "answers": (
+                json.dumps(answers, default=str) if answers is not None else None
+            ),
+            "form_team_id": form_team_id,
+            "form_revision": form_revision,
+            "team_id": team_id,
         },
     )
     await connection.execute(
@@ -87,12 +100,7 @@ async def record_new_enquiry(
         ),
         {"org": org_id, "lead": lead_id},
     )
-    return await connection.scalar(
-        text(
-            "SELECT id FROM crm.lead_enquiries WHERE org_id=:org AND lead_id=:lead ORDER BY created_at DESC,id DESC LIMIT 1"
-        ),
-        {"org": org_id, "lead": lead_id},
-    )
+    return enquiry_id
 
 
 async def queue_enquiry_review(

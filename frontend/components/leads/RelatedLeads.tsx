@@ -22,6 +22,7 @@ type RelatedLead = {
   assignee: string | null;
   phone_match: boolean | null;
   email_match: boolean | null;
+  copy_match: boolean;
 };
 
 export default function RelatedLeads({ leadId }: { leadId: string }) {
@@ -30,9 +31,9 @@ export default function RelatedLeads({ leadId }: { leadId: string }) {
     <h2 id="related-leads-heading">Possible matching leads</h2>
     <ErrorNotice error={list.error} onRetry={list.reload} what="matching leads" />
     {list.loading ? <Loading /> : !list.error && (list.data?.data.length ? <ScrollArea className="related-leads-scroll" direction="x" label="Matching leads"><table className="related-leads-table"><thead><tr><th scope="col">Name</th><th scope="col">Company</th><th scope="col">Matched</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Product</th><th scope="col">Source</th><th scope="col">History</th></tr></thead><tbody>{list.data.data.map(lead => <tr key={lead.id} className="related-lead">
-      <td data-label="Name"><strong>{lead.name}</strong></td>
+      <td data-label="Name"><Link href={`/leads/${encodeURIComponent(lead.id)}`}><strong>{lead.name}</strong></Link></td>
       <td data-label="Company">{lead.company || "-"}</td>
-      <td data-label="Matched">{lead.email_match && <span className="related-lead-match"><Mail size={14} aria-hidden="true" /><span><span className="sr-only">Email: </span>{lead.email || "-"}</span></span>}{lead.phone_match && <span className="related-lead-match"><Phone size={14} aria-hidden="true" /><span><span className="sr-only">Phone: </span>{lead.phone || "-"}</span></span>}{!lead.email_match && !lead.phone_match && "-"}</td>
+      <td data-label="Matched">{lead.copy_match && <span className="related-lead-match">Copied lead</span>}{lead.email_match && <span className="related-lead-match"><Mail size={14} aria-hidden="true" /><span><span className="sr-only">Email: </span>{lead.email || "-"}</span></span>}{lead.phone_match && <span className="related-lead-match"><Phone size={14} aria-hidden="true" /><span><span className="sr-only">Phone: </span>{lead.phone || "-"}</span></span>}{!lead.copy_match && !lead.email_match && !lead.phone_match && "-"}</td>
       <td data-label="Status"><span className="lead-status"><span className="status-dot" style={{ background: lead.status_color }} />{lead.status}</span></td>
       <td data-label="Owner">{lead.assignee || "Unassigned"}</td>
       <td data-label="Product">{lead.product || "-"}</td>

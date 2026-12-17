@@ -61,6 +61,12 @@ def fields(user: Principal) -> str:
         if pii
         else "NULL::text AS phone,NULL::text AS email,NULL::text AS address,NULL::text AS enquiry,'{}'::jsonb AS custom_fields"
     )
+    contact_matches = (
+        " OR (crm.repeat_phone_key(l.phone) IS NOT NULL AND crm.repeat_phone_key(duplicate.phone)=crm.repeat_phone_key(l.phone))"
+        " OR (NULLIF(lower(btrim(l.email)), '') IS NOT NULL AND lower(btrim(duplicate.email))=NULLIF(lower(btrim(l.email)), ''))"
+        if pii
+        else ""
+    )
     return (
         "l.id,l.name,l.company,l.city,l.state,l.product,l.source_provider,l.source_record_id,l.status_id,"
         "l.integration_id,a.name AS source_account_name,l.backfill_id,"
@@ -70,9 +76,9 @@ def fields(user: Principal) -> str:
         "(SELECT count(*) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id AND e.reviewed_at IS NULL) AS pending_enquiry_count,"
         "(SELECT max(e.received_at) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id) AS latest_enquiry_at,"
         "(SELECT count(*) FROM crm.leads duplicate "
-        "WHERE duplicate.org_id=l.org_id AND duplicate.archived_at IS NULL AND ("
-        "(crm.repeat_phone_key(l.phone) IS NOT NULL AND crm.repeat_phone_key(duplicate.phone)=crm.repeat_phone_key(l.phone)) OR "
-        "(NULLIF(lower(btrim(l.email)), '') IS NOT NULL AND lower(btrim(duplicate.email))=NULLIF(lower(btrim(l.email)), '')))) AS duplicate_lead_count,"
+        f"WHERE duplicate.org_id=l.org_id AND duplicate.archived_at IS NULL AND {visibility(user).replace('l.', 'duplicate.')} AND ("
+        "COALESCE(duplicate.copy_group_id,duplicate.id)=COALESCE(l.copy_group_id,l.id)"
+        f"{contact_matches})) AS duplicate_lead_count,"
         f"{contacts},{'false' if pii else 'true'} AS pii_redacted"
     )
 

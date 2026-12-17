@@ -78,6 +78,7 @@ def test_initial_lead_enquiry_snapshot_and_tenant_isolation(owner):
         "/api/v1/leads",
         json={
             "name": "Buyer",
+            "email": "buyer@example.com",
             "product": "First product",
             "enquiry": "First requirement",
         },
@@ -94,7 +95,7 @@ def test_initial_lead_enquiry_snapshot_and_tenant_isolation(owner):
                 (
                     await connection.execute(
                         text(
-                            "SELECT product,enquiry,source_provider,reviewed_at FROM crm.lead_enquiries WHERE lead_id=:lead"
+                            "SELECT product,enquiry,source_provider,reviewed_at,answers,form_revision FROM crm.lead_enquiries WHERE lead_id=:lead ORDER BY created_at,id"
                         ),
                         {"lead": lead["id"]},
                     )
@@ -109,7 +110,408 @@ def test_initial_lead_enquiry_snapshot_and_tenant_isolation(owner):
     assert rows[0]["enquiry"] == "First requirement"
     assert rows[0]["source_provider"] == "manual"
     assert rows[0]["reviewed_at"] is not None
+    assert rows[0]["answers"]["name"] == "Buyer"
+    assert rows[0]["answers"]["custom_fields"] == {}
+    returning = owner.post(
+        "/api/v1/leads",
+        json={
+            "name": "Returning buyer",
+            "email": "buyer@example.com",
+            "product": "Next product",
+        },
+    )
+    assert returning.status_code == 201, returning.text
+    assert returning.json()["returning"] is True
+    rows = owner.portal.call(snapshots, identity["organization_id"])
+    assert len(rows) == 2
+    assert rows[1]["answers"]["name"] == "Returning buyer"
+    assert rows[1]["answers"]["product"] == "Next product"
+    form = owner.get("/api/v1/lead-form").json()
+    office = owner.post(
+        f"/api/v1/leads/{lead['id']}/enquiries",
+        headers={"X-Lead-Form-Revision": str(form["revision"])},
+        json={
+            "name": "Office visitor",
+            "email": "different@example.com",
+            "product": "Office product",
+        },
+    )
+    assert office.status_code == 201, office.text
+    rows = owner.portal.call(snapshots, identity["organization_id"])
+    assert len(rows) == 3
+    assert rows[-1]["answers"]["name"] == "Office visitor"
+    assert rows[-1]["source_provider"] == "office_visit"
+    stale = owner.post(
+        f"/api/v1/leads/{lead['id']}/enquiries",
+        headers={"X-Lead-Form-Revision": str(form["revision"] + 1)},
+        json={"name": "Office visitor"},
+    )
+    assert stale.status_code == 409
+    assert owner.get(f"/api/v1/leads/{lead['id']}").json()["name"] == "Buyer"
     assert owner.portal.call(snapshots, uuid4()) == []
+
+
+def test_configured_enquiry_fields_keep_historical_answers(owner):
+    from sqlalchemy import text
+    from app.modules.leads.form_schema import FormField
+
+    identity = owner.get("/api/v1/auth/me").json()
+
+    async def verify_owner():
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": identity["user_id"]},
+            )
+
+    owner.portal.call(verify_owner)
+    draft = owner.get("/api/v1/lead-form/draft").json()
+    definition = draft["definition"]
+    definition["fields"].append(
+        FormField(
+            source="custom", key="budget", label="Budget", field_type="text"
+        ).model_dump(mode="json")
+    )
+    definition["sections"][0]["fields"].append("custom:budget")
+    saved = owner.put(
+        "/api/v1/lead-form/draft",
+        json={"version": draft["version"], "definition": definition},
+    )
+    assert saved.status_code == 200, saved.text
+    published = owner.post(
+        "/api/v1/lead-form/publish",
+        json={"version": saved.json()["version"], "option_mappings": {}, "retire": []},
+    )
+    assert published.status_code == 200, published.text
+    settings = owner.put(
+        "/api/v1/lead-form/enquiry-fields", json={"fields": ["budget"]}
+    )
+    assert settings.status_code == 200, settings.text
+    assert owner.get("/api/v1/lead-form/enquiry-fields").json()["selected"] == [
+        "budget"
+    ]
+    assert (
+        owner.put(
+            "/api/v1/lead-form/enquiry-fields", json={"fields": ["unknown"]}
+        ).status_code
+        == 422
+    )
+    headers = {"X-Lead-Form-Revision": str(published.json()["revision"])}
+    first = owner.post(
+        "/api/v1/leads",
+        headers=headers,
+        json={
+            "name": "Buyer",
+            "email": "buyer@example.com",
+            "custom_fields": {"budget": "100"},
+        },
+    )
+    assert first.status_code == 201, first.text
+    lead_id = first.json()["id"]
+    visit = owner.post(
+        f"/api/v1/leads/{lead_id}/enquiries",
+        headers=headers,
+        json={"name": "Buyer", "custom_fields": {"budget": "200"}},
+    )
+    assert visit.status_code == 201, visit.text
+    history = owner.get(f"/api/v1/leads/{lead_id}/enquiries")
+    assert history.status_code == 200, history.text
+    entries = history.json()["data"]
+    assert [entry["custom_fields"][0]["value"] for entry in entries] == ["200", "100"]
+    assert all(entry["custom_fields"][0]["label"] == "Budget" for entry in entries)
+    assert all("answers" not in entry for entry in entries)
+    assert (
+        owner.get(f"/api/v1/leads/{lead_id}").json()["custom_fields"]["budget"] == "100"
+    )
+    intake_key = owner.post("/api/v1/intake/keys", json={"name": "Website"})
+    assert intake_key.status_code == 201, intake_key.text
+    intake_headers = {
+        **headers,
+        "Authorization": f"Bearer {intake_key.json()['token']}",
+        "Idempotency-Key": "budget-enquiry",
+    }
+    intake_body = {
+        "name": "Buyer",
+        "email": "buyer@example.com",
+        "custom_fields": {"budget": "300"},
+    }
+    intake = owner.post(
+        "/api/v1/intake/leads", headers=intake_headers, json=intake_body
+    )
+    assert intake.status_code == 201, intake.text
+    assert intake.json()["returning"] is True
+    assert (
+        owner.post(
+            "/api/v1/intake/leads", headers=intake_headers, json=intake_body
+        ).status_code
+        == 200
+    )
+    entries = owner.get(f"/api/v1/leads/{lead_id}/enquiries").json()["data"]
+    assert [entry["custom_fields"][0]["value"] for entry in entries] == [
+        "300",
+        "200",
+        "100",
+    ]
+
+    changed = owner.get("/api/v1/lead-form/draft").json()
+    next(
+        field for field in changed["definition"]["fields"] if field["key"] == "budget"
+    )["label"] = "New budget label"
+    changed = owner.put(
+        "/api/v1/lead-form/draft",
+        json={"version": changed["version"], "definition": changed["definition"]},
+    )
+    assert changed.status_code == 200, changed.text
+    renamed = owner.post(
+        "/api/v1/lead-form/publish",
+        json={
+            "version": changed.json()["version"],
+            "option_mappings": {},
+            "retire": [],
+        },
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert all(
+        entry["custom_fields"][0]["label"] == "Budget"
+        for entry in owner.get(f"/api/v1/leads/{lead_id}/enquiries").json()["data"]
+    )
+
+    role = create_role(
+        owner, "Enquiry viewer", permissions=["leads.view", "leads.create"]
+    )
+    invite = owner.post(
+        "/api/v1/invitations",
+        json={
+            "display_name": "Viewer",
+            "email": f"{uuid4()}@example.com",
+            "role_ids": [role],
+            "landing_page": "/leads",
+        },
+    ).json()
+    options = (
+        {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    )
+    with TestClient(
+        create_app(owner.app.state.configuration), backend_options=options
+    ) as agent:
+        accepted = agent.post(
+            "/api/v1/auth/accept-invite",
+            json={
+                "invitation_token": invite["invitation_token"],
+                "password": f"test-password-{uuid4()}",
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        agent.headers["X-CSRF-Token"] = agent.cookies["crm_csrf"]
+        agent_id = agent.get("/api/v1/auth/me").json()["user_id"]
+
+        async def verify_agent():
+            async with owner.app.state.identity_engine.begin() as connection:
+                await connection.execute(
+                    text(
+                        "UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"
+                    ),
+                    {"user": agent_id},
+                )
+
+        owner.portal.call(verify_agent)
+        assert agent.get(f"/api/v1/leads/{lead_id}/enquiries").status_code == 404
+        grant = owner.put(f"/api/v1/leads/{lead_id}/access/{invite['membership_id']}")
+        assert grant.status_code == 200, grant.text
+        restricted = agent.get(f"/api/v1/leads/{lead_id}/enquiries")
+        assert restricted.status_code == 200, restricted.text
+        assert all(
+            entry["custom_fields"] == [] and entry["enquiry"] is None
+            for entry in restricted.json()["data"]
+        )
+        assert (
+            agent.put(
+                "/api/v1/lead-form/enquiry-fields", json={"fields": []}
+            ).status_code
+            == 403
+        )
+        forbidden = agent.post(
+            f"/api/v1/leads/{lead_id}/enquiries",
+            headers={"X-Lead-Form-Revision": str(renamed.json()["revision"])},
+            json={"name": "Buyer", "custom_fields": {"budget": "secret"}},
+        )
+        assert forbidden.status_code == 403
+
+    async def clear_snapshot(enquiry_id):
+        async with owner.app.state.database_engine.begin() as connection:
+            await connection.execute(
+                text("SELECT set_config('app.org_id', :org, true)"),
+                {"org": identity["organization_id"]},
+            )
+            await connection.execute(
+                text("UPDATE crm.lead_enquiries SET answers=NULL WHERE id=:id"),
+                {"id": enquiry_id},
+            )
+
+    owner.portal.call(clear_snapshot, entries[-1]["id"])
+    legacy = owner.get(f"/api/v1/leads/{lead_id}/enquiries").json()["data"][-1]
+    assert legacy["snapshot_available"] is False
+    assert legacy["custom_fields"] == []
+
+
+def test_enquiry_fields_respect_team_sections(owner):
+    from sqlalchemy import text
+    from app.modules.leads.form_schema import FormField
+
+    identity = owner.get("/api/v1/auth/me").json()
+
+    async def verify_user(user_id):
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": user_id},
+            )
+
+    owner.portal.call(verify_user, identity["user_id"])
+    team = owner.post(
+        "/api/v1/teams",
+        json={
+            "name": "Private team",
+            "is_active": True,
+            "membership_ids": [],
+            "routing_membership_ids": [],
+        },
+    )
+    assert team.status_code == 201, team.text
+    team_id = team.json()["id"]
+    draft = owner.get("/api/v1/lead-form/draft").json()
+    definition = draft["definition"]
+    definition["fields"].append(
+        FormField(
+            source="custom", key="private_note", label="Private note", field_type="text"
+        ).model_dump(mode="json")
+    )
+    definition["sections"].append(
+        {
+            "id": "private",
+            "label": "Private",
+            "fields": ["custom:private_note"],
+            "team_ids": [team_id],
+        }
+    )
+    saved = owner.put(
+        "/api/v1/lead-form/draft",
+        json={"version": draft["version"], "definition": definition},
+    )
+    assert saved.status_code == 200, saved.text
+    published = owner.post(
+        "/api/v1/lead-form/publish",
+        json={"version": saved.json()["version"], "option_mappings": {}, "retire": []},
+    )
+    assert published.status_code == 200, published.text
+    assert (
+        owner.put(
+            "/api/v1/lead-form/enquiry-fields", json={"fields": ["private_note"]}
+        ).status_code
+        == 200
+    )
+    headers = {"X-Lead-Form-Revision": str(published.json()["revision"])}
+    lead = owner.post(
+        "/api/v1/leads",
+        headers=headers,
+        json={
+            "name": "Team lead",
+            "team_id": team_id,
+            "custom_fields": {"private_note": "Confidential"},
+        },
+    )
+    assert lead.status_code == 201, lead.text
+    lead_id = lead.json()["id"]
+    assert (
+        owner.get(f"/api/v1/leads/{lead_id}/enquiries").json()["data"][0][
+            "custom_fields"
+        ][0]["value"]
+        == "Confidential"
+    )
+
+    role = create_role(
+        owner,
+        "Team outsider",
+        permissions=["leads.view", "leads.create", "leads.pii.view"],
+    )
+    invite = owner.post(
+        "/api/v1/invitations",
+        json={
+            "display_name": "Outsider",
+            "email": f"{uuid4()}@example.com",
+            "role_ids": [role],
+            "landing_page": "/leads",
+        },
+    ).json()
+    options = (
+        {"loop_factory": asyncio.SelectorEventLoop} if sys.platform == "win32" else {}
+    )
+    with TestClient(
+        create_app(owner.app.state.configuration), backend_options=options
+    ) as agent:
+        accepted = agent.post(
+            "/api/v1/auth/accept-invite",
+            json={
+                "invitation_token": invite["invitation_token"],
+                "password": f"test-password-{uuid4()}",
+            },
+        )
+        assert accepted.status_code == 200, accepted.text
+        agent.headers["X-CSRF-Token"] = agent.cookies["crm_csrf"]
+        owner.portal.call(verify_user, agent.get("/api/v1/auth/me").json()["user_id"])
+        assert (
+            owner.put(
+                f"/api/v1/leads/{lead_id}/access/{invite['membership_id']}"
+            ).status_code
+            == 200
+        )
+        history = agent.get(f"/api/v1/leads/{lead_id}/enquiries")
+        assert history.status_code == 200, history.text
+        assert history.json()["data"][0]["custom_fields"] == []
+        assert "Confidential" not in history.text
+        denied = agent.post(
+            f"/api/v1/leads/{lead_id}/enquiries",
+            headers=headers,
+            json={"name": "Team lead"},
+        )
+        assert denied.status_code == 403
+
+
+def test_existing_lead_links_remain_visible_without_copy_creation(owner):
+    from sqlalchemy import text
+
+    from app.core.database import tenant_transaction
+
+    identity = owner.get("/api/v1/auth/me").json()
+    org_id = UUID(identity["organization_id"])
+
+    async def verify_owner():
+        async with owner.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": identity["user_id"]},
+            )
+
+    owner.portal.call(verify_owner)
+    first = owner.post("/api/v1/leads", json={"name": "Buyer", "phone": "9876543210"})
+    second = owner.post("/api/v1/leads", json={"name": "Buyer", "phone": "9123456789"})
+    assert first.status_code == second.status_code == 201
+    first_id = UUID(first.json()["id"])
+    second_id = UUID(second.json()["id"])
+
+    async def link_existing():
+        async with tenant_transaction(owner.app.state.database_engine, org_id) as connection:
+            await connection.execute(
+                text("UPDATE crm.leads SET copy_group_id=:group_id WHERE org_id=:org AND id=:id"),
+                {"org": org_id, "id": second_id, "group_id": first_id},
+            )
+
+    owner.portal.call(link_existing)
+    related = owner.get(f"/api/v1/leads/{first_id}/related")
+    assert related.status_code == 200, related.text
+    assert any(row["id"] == str(second_id) for row in related.json()["data"])
+    rejected = owner.post("/api/v1/leads", json={"name": "Buyer", "copy_from_lead_id": str(first_id)})
+    assert rejected.status_code == 422
 
 
 def test_returning_lead_contact_matching(owner):
@@ -1270,7 +1672,9 @@ def test_lead_visibility_assignment_team_and_individual_grants(owner):
             "/api/v1/leads", json={"name": "Shared", "assigned_membership_id": None}
         ).json()["id"]
         assert agent.get(f"/api/v1/leads/{own}").status_code == 200
-        assert agent.get(f"/api/v1/leads/{own}/related").status_code == 403
+        related = agent.get(f"/api/v1/leads/{own}/related")
+        assert related.status_code == 200 and related.json()["data"] == []
+        assert "private@example.com" not in related.text
         assert agent.get(f"/api/v1/leads/{own}/export?format=pdf").status_code == 403
         assert agent.get("/api/v1/leads/export").status_code == 200
         granted = owner.put(

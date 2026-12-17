@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
-import { crm, errorMessage, type Status } from "@/lib/crm";
-import { type Answers, type PublishedForm, answerPayload, hasAnswer, validateForm, visible } from "@/lib/lead-form";
+import { crm, errorMessage, type Lead, type Status } from "@/lib/crm";
+import { type Answers, type PublishedForm, answerPayload, hasAnswer, leadAnswers, validateForm, visible } from "@/lib/lead-form";
 import { useResource } from "@/lib/hooks";
 import { useSession } from "@/components/Session";
 import { useNotify } from "@/components/Notifications";
@@ -25,9 +25,13 @@ export default function LeadCreateForm() {
   const [source, setSource] = useState("manual");
   const [followUp, setFollowUp] = useState("");
   const [busy, setBusy] = useState(false);
+  const [existingLead, setExistingLead] = useState<{ id: string; name: string } | null>(null);
   const root = useRef<HTMLFormElement>(null);
+  const selectionVersion = useRef(0);
+  const initializedCopy = useRef(false);
   const notify = useNotify();
   const router = useRouter();
+  const copyFrom = useSearchParams().get("copy_from");
   const pii = can("leads.pii.view");
   const selectedStatusId = statusId || options.data?.statuses.find(status => status.is_default)?.id || "";
   const required = options.data?.statuses.find(status => status.id === selectedStatusId)?.required_fields || [];
@@ -40,6 +44,31 @@ export default function LeadCreateForm() {
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty]);
+
+  async function selectExistingLead(id: string) {
+    if (dirty && !window.confirm("Discard the current form answers?")) return;
+    const version = ++selectionVersion.current;
+    if (!id) { setBusy(false); setExistingLead(null); setValues({}); setTeam(""); setSectionId("lead"); return; }
+    setBusy(true);
+    try {
+      const lead = await crm<Lead>(`/leads/${encodeURIComponent(id)}`);
+      const form = await crm<PublishedForm>(lead.team_id ? `/lead-form?team_id=${encodeURIComponent(lead.team_id)}` : "/lead-form");
+      if (version !== selectionVersion.current) return;
+      const allowed = new Set(form.definition.fields.map(field => `${field.source}:${field.key}`));
+      const answers = leadAnswers(lead);
+      if (Object.entries(answers).some(([key, value]) => !allowed.has(key) && hasAnswer(value))) notify.warning("Some saved values are not in the current form and could not be copied.");
+      setValues(Object.fromEntries(Object.entries(answers).filter(([key]) => allowed.has(key))));
+      setTeam(lead.team_id || ""); setSectionId("lead"); setExistingLead({ id: lead.id, name: lead.name });
+    } catch (failure) { if (version === selectionVersion.current) notify.error(errorMessage(failure), { title: "Lead could not be loaded" }); }
+    finally { if (version === selectionVersion.current) setBusy(false); }
+  }
+
+  useEffect(() => {
+    if (copyFrom && !initializedCopy.current) {
+      initializedCopy.current = true;
+      void selectExistingLead(copyFrom);
+    }
+  }, [copyFrom]);
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -54,16 +83,18 @@ export default function LeadCreateForm() {
     setBusy(true);
     try {
       const another = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "another";
+      const payload = answerPayload(values, pii);
       const result = await crm<{ id: string; created: boolean; returning?: boolean; needs_review?: boolean }>("/leads", { method: "POST", headers: { "X-Lead-Form-Revision": String(published.data.revision) }, body: JSON.stringify({
-        ...answerPayload(values, pii), status_id: selectedStatusId || null,
+        ...payload, status_id: selectedStatusId || null,
         assigned_membership_id: can("leads.assign") ? assignee || null : identity?.membership_id || null,
-        team_id: can("leads.assign") ? team || null : null, source_provider: source,
+        team_id: team || null, source_provider: source,
         next_follow_up_at: followUp ? new Date(followUp).toISOString() : null,
+        ...(existingLead ? { copy_from_lead_id: existingLead.id } : {}),
       }) });
       if (result.needs_review) notify.warning("Enquiry queued for review.");
       else if (result.returning) notify.success("Returning lead: new enquiry recorded.");
       else notify.success("Lead created.");
-      if (another) { setValues({}); setSectionId("lead"); setStatusId(""); setTeam(""); setSource("manual"); setFollowUp(""); setAssignee(identity?.membership_id || ""); }
+      if (another) { setValues({}); setExistingLead(null); setSectionId("lead"); setStatusId(""); setTeam(""); setSource("manual"); setFollowUp(""); setAssignee(identity?.membership_id || ""); }
       else { setValues({}); router.push(`/leads/${result.id}`); }
     } catch (failure) { notify.error(errorMessage(failure), { title: "Lead could not be created" }); }
     finally { setBusy(false); }
@@ -72,6 +103,7 @@ export default function LeadCreateForm() {
   if (published.error || options.error) return <ErrorNotice error={published.error || options.error} onRetry={() => { published.reload(); options.reload(); }} what="lead form" />;
   if (!schema || !section) return null;
   return <form ref={root} onSubmit={save} className="lead-create-schema" noValidate>
+    <LeadAssignmentPicker path="/leads" label="Copy from existing lead" value={existingLead?.id || ""} initialLabel={existingLead?.name} emptyLabel="Start with a blank lead" requireActiveStatus={false} showLeadDetails onChange={id => void selectExistingLead(id)} />
     <nav className="schema-section-nav" aria-label="Lead form sections">{schema.sections.map(item => {
       const fields = item.fields.filter(key => { const field = schema.fields.find(field => `${field.source}:${field.key}` === key); return field && visible(field, schema, values); });
       return <button type="button" key={item.id} aria-current={section.id === item.id ? "step" : undefined} onClick={() => setSectionId(item.id)}>{item.label}<small>{fields.filter(key => hasAnswer(values[key])).length}/{fields.length}</small></button>;
@@ -85,6 +117,6 @@ export default function LeadCreateForm() {
       {can("leads.assign") && <LeadAssignmentPicker path="/leads/assignees" label="Assigned user" value={assignee} initialLabel={assignee === identity?.membership_id ? "Me" : undefined} onChange={setAssignee} />}
       {can("leads.view") && <LeadAssignmentPicker path={can("leads.assign") ? "/teams" : "/teams/mine"} label="Assigned team" value={team} emptyLabel="No team" onChange={setTeam} />}
     </div></details>
-    <footer className="form-actions"><Button type="button" variant="outline" disabled={busy} onClick={() => { if (!dirty || window.confirm("Discard this unsaved lead?")) router.push("/leads"); }}>Cancel</Button><Button type="submit" value="another" variant="outline" disabled={busy}>Create &amp; add another</Button><Button type="submit" disabled={busy}><Check size={16} />{busy ? "Creating..." : "Create lead"}</Button></footer>
+    <footer className="form-actions"><Button type="button" variant="outline" disabled={busy} onClick={() => { if (!dirty || window.confirm("Discard this unsaved lead?")) router.push("/leads"); }}>Cancel</Button><Button type="submit" value="another" variant="outline" disabled={busy}>Create &amp; add another</Button><Button type="submit" disabled={busy}><Check size={16} />{busy ? "Saving..." : "Create lead"}</Button></footer>
   </form>;
 }

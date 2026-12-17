@@ -52,7 +52,9 @@ class WebsiteLead(Input):
     state: str = Field(default="", max_length=100)
     product: str = Field(default="", max_length=200)
     enquiry: str = Field(default="", max_length=10000)
-    custom_fields: dict[str, str | int | float | bool | list[str] | None] = Field(default_factory=dict, max_length=250)
+    custom_fields: dict[str, str | int | float | bool | list[str] | None] = Field(
+        default_factory=dict, max_length=250
+    )
 
     @field_validator("name")
     @classmethod
@@ -79,14 +81,18 @@ async def intake_teams(request: Request, user: User):
     async with access(request, user, "api_keys.manage") as (connection, current):
         require_key_manager(current)
         rows = (
-            await connection.execute(
-                text(
-                    "SELECT id,name,is_active FROM crm.teams "
-                    "WHERE org_id=:org AND is_active ORDER BY name,id"
-                ),
-                {"org": current.org_id},
+            (
+                await connection.execute(
+                    text(
+                        "SELECT id,name,is_active FROM crm.teams "
+                        "WHERE org_id=:org AND is_active ORDER BY name,id"
+                    ),
+                    {"org": current.org_id},
+                )
             )
-        ).mappings().all()
+            .mappings()
+            .all()
+        )
         return {"data": [dict(row) for row in rows]}
 
 
@@ -98,7 +104,9 @@ async def create_key(body: KeyInput, request: Request, user: User):
         secret = secrets.token_urlsafe(32)
         if body.team_id is not None:
             team_exists = await connection.scalar(
-                text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"),
+                text(
+                    "SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"
+                ),
                 {"org": current.org_id, "team": body.team_id},
             )
             if team_exists is None:
@@ -305,9 +313,13 @@ async def submit_lead(
             str(values.get("email") or ""),
         )
         if classification["kind"] in {"match", "review"}:
-            await validate_form_answers(
-                connection, org_id, request, values,
-                team_id=key["team_id"], require_fields=False,
+            form_context = await validate_form_answers(
+                connection,
+                org_id,
+                request,
+                values,
+                team_id=key["team_id"],
+                require_fields=False,
             )
         if classification["kind"] == "match":
             lead_id = classification["lead_id"]
@@ -318,6 +330,10 @@ async def submit_lead(
                 product=values.get("product") or "",
                 enquiry=values.get("enquiry") or "",
                 source_provider="website",
+                answers=body.model_dump(mode="json", exclude_unset=True),
+                form_team_id=form_context["form_team_id"],
+                form_revision=form_context["revision"],
+                team_id=key["team_id"],
             )
             await connection.execute(
                 text(
@@ -410,7 +426,11 @@ async def submit_lead(
                 "VALUES(:org,:member,:name,:company,:phone,:email,:city,:state,:product,:enquiry,"
                 "'website',:status_id,:assigned_membership_id,:team_id,:tags,CAST(:custom_fields AS jsonb),now(),:form_team_id,:form_revision) RETURNING id"
             ),
-            {**values, "email": values["email"] or "", "custom_fields": json.dumps(values.get("custom_fields") or {})},
+            {
+                **values,
+                "email": values["email"] or "",
+                "custom_fields": json.dumps(values.get("custom_fields") or {}),
+            },
         )
         if key["team_id"] is None:
             await route_new_lead(connection, org_id, "website", lead_id)

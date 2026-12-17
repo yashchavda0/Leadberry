@@ -14,10 +14,14 @@ from ..identity.dependencies import User, identity
 from ..identity.schemas import Input
 from ..identity.service import AccessError, Principal, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
-from .form_schema import FormField, validate_answer
-from .forms import validate_form_answers
+from .form_schema import FormField, LeadFormSchema, field_visible, validate_answer
+from .forms import current_form, form_for_team, validate_form_answers
 from .queries import JOINS, access, fields, lead_payload, visibility
-from .section_access import accessible_team_id, protect_section_update, restrict_lead_rows
+from .section_access import (
+    accessible_team_id,
+    protect_section_update,
+    restrict_lead_rows,
+)
 from .schemas import (
     LeadAssignmentInput,
     LeadInput,
@@ -319,9 +323,7 @@ async def list_leads(
             .mappings()
             .all()
         )
-        restricted_rows = await restrict_lead_rows(
-            connection, current, rows[:limit]
-        )
+        restricted_rows = await restrict_lead_rows(connection, current, rows[:limit])
         return {
             "data": [lead_payload(row) for row in restricted_rows],
             "next_cursor": (
@@ -768,32 +770,41 @@ async def related_leads(
 ):
     async with access(request, user, "leads.view") as (connection, current):
         lead = await get_lead(connection, current, lead_id)
-        if "leads.pii.view" not in current.permissions:
-            raise AccessError(403, "pii_permission_required")
+        pii = "leads.pii.view" in current.permissions
         rows = (
             (
                 await connection.execute(
                     text(
-                        "SELECT l.id,l.name,l.company,l.phone,l.email,l.product,l.enquiry,"
-                        "l.team_id,l.form_team_id,l.form_revision,"
+                        "SELECT l.id,l.name,l.company,"
+                        + (
+                            "l.phone,l.email,l.product,l.enquiry,"
+                            if pii
+                            else "NULL::text AS phone,NULL::text AS email,l.product,NULL::text AS enquiry,"
+                        )
+                        + "l.team_id,l.form_team_id,l.form_revision,"
                         "l.source_provider,a.name AS source_account_name,l.received_at,l.archived_at,"
                         "l.status_changed_at,s.name AS status,s.color AS status_color,"
                         "m.display_name AS assignee, "
-                        "(length(crm.repeat_phone_key(:phone)) BETWEEN 7 AND 15 AND "
+                        "(COALESCE(l.copy_group_id,l.id)=(SELECT COALESCE(source.copy_group_id,source.id) "
+                        "FROM crm.leads source WHERE source.org_id=:org AND source.id=:id)) AS copy_match, "
+                        "(:pii AND length(crm.repeat_phone_key(:phone)) BETWEEN 7 AND 15 AND "
                         "crm.repeat_phone_key(l.phone)=crm.repeat_phone_key(:phone)) AS phone_match, "
-                        "(NULLIF(lower(btrim(:email)),'') IS NOT NULL AND "
+                        "(:pii AND NULLIF(lower(btrim(:email)),'') IS NOT NULL AND "
                         "lower(btrim(l.email))=lower(btrim(:email))) AS email_match "
                         f"{JOINS} WHERE l.org_id=:org AND l.id<>:id AND {visibility(current)} "
                         "AND (CAST(:after AS uuid) IS NULL OR l.id>:after) AND ("
-                        "(length(crm.repeat_phone_key(:phone)) BETWEEN 7 AND 15 AND "
+                        "COALESCE(l.copy_group_id,l.id)=(SELECT COALESCE(source.copy_group_id,source.id) "
+                        "FROM crm.leads source WHERE source.org_id=:org AND source.id=:id) OR "
+                        "(:pii AND length(crm.repeat_phone_key(:phone)) BETWEEN 7 AND 15 AND "
                         "crm.repeat_phone_key(l.phone)=crm.repeat_phone_key(:phone)) OR "
-                        "(NULLIF(lower(btrim(:email)),'') IS NOT NULL AND "
+                        "(:pii AND NULLIF(lower(btrim(:email)),'') IS NOT NULL AND "
                         "lower(btrim(l.email))=lower(btrim(:email)))) ORDER BY l.id LIMIT :limit"
                     ),
                     {
                         "org": current.org_id,
                         "id": lead_id,
                         "member": current.member_id,
+                        "pii": pii,
                         "phone": lead["phone"] or "",
                         "email": lead["email"] or "",
                         "after": after,
@@ -807,8 +818,11 @@ async def related_leads(
         protected = await restrict_lead_rows(connection, current, rows[:limit])
         return {
             "data": [
-                {key: value for key, value in row.items()
-                 if key not in {"team_id", "form_team_id", "form_revision"}}
+                {
+                    key: value
+                    for key, value in row.items()
+                    if key not in {"team_id", "form_team_id", "form_revision"}
+                }
                 for row in protected
             ],
             "next_cursor": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
@@ -823,8 +837,9 @@ async def lead_enquiries(lead_id: UUID, request: Request, user: User):
             (
                 await connection.execute(
                     text("""
-                    SELECT id,product,enquiry,source_provider,
-                           received_at,created_at,reviewed_at,reviewed_by
+                          SELECT id,product,enquiry,source_provider,
+                              received_at,created_at,reviewed_at,reviewed_by,
+                              answers,form_team_id,form_revision,team_id
                     FROM crm.lead_enquiries
                     WHERE org_id=:org AND lead_id=:lead
                     ORDER BY received_at DESC,created_at DESC,id DESC
@@ -838,19 +853,172 @@ async def lead_enquiries(lead_id: UUID, request: Request, user: User):
         )
         pii = "leads.pii.view" in current.permissions
         protected = await restrict_lead_rows(
-            connection, current,
+            connection,
+            current,
             [
-                {**dict(row), "team_id": lead["team_id"],
-                 "form_team_id": lead["form_team_id"], "form_revision": lead["form_revision"]}
+                {
+                    **dict(row),
+                    "team_id": (
+                        row["team_id"] if row["form_revision"] else lead["team_id"]
+                    ),
+                    "form_team_id": (
+                        row["form_team_id"]
+                        if row["form_revision"]
+                        else lead["form_team_id"]
+                    ),
+                    "form_revision": row["form_revision"] or lead["form_revision"],
+                }
                 for row in rows
             ],
         )
+        selections = {}
+        if pii:
+            selected_rows = (
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT form_scope,field_key FROM crm.enquiry_display_fields WHERE org_id=:org"
+                        ),
+                        {"org": current.org_id},
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            for selected in selected_rows:
+                selections.setdefault(selected["form_scope"], set()).add(
+                    selected["field_key"]
+                )
+        definitions = {}
+        display_rows = []
+        for row, safe in zip(rows, protected):
+            snapshot = row["answers"]
+            revision = row["form_revision"]
+            form_team = row["form_team_id"]
+            team = row["team_id"]
+            display = []
+            available = snapshot is not None and revision is not None and revision > 0
+            scope = str(form_team) if form_team else "organization"
+            if pii and available and selections.get(scope):
+                cache_key = (form_team, revision, team)
+                if cache_key not in definitions:
+                    access_team = await accessible_team_id(
+                        connection, current, form_team or team
+                    )
+                    if form_team is not None and access_team is None:
+                        definitions[cache_key] = []
+                    else:
+                        try:
+                            form = await current_form(
+                                connection,
+                                current.org_id,
+                                team_id=form_team,
+                                revision=revision,
+                            )
+                            filtered = form_for_team(form["definition"], access_team)
+                            definition = LeadFormSchema.model_validate(
+                                form["definition"]
+                            )
+                            by_key = {
+                                f"{field.source}:{field.key}": field
+                                for field in definition.fields
+                            }
+                            definitions[cache_key] = (filtered["fields"], by_key)
+                        except AccessError as error:
+                            if error.code != "lead_form_revision_unavailable":
+                                raise
+                            definitions[cache_key] = ([], {})
+                custom = snapshot.get("custom_fields") or {}
+                fields, by_key = (
+                    definitions[cache_key] if definitions[cache_key] else ([], {})
+                )
+                for field in fields:
+                    if (
+                        field["source"] == "custom"
+                        and field["key"] in selections[scope]
+                        and field_visible(
+                            by_key[f"custom:{field['key']}"], by_key, snapshot
+                        )
+                    ):
+                        display.append(
+                            {
+                                "key": field["key"],
+                                "label": field["label"],
+                                "value": custom.get(field["key"]),
+                            }
+                        )
+            display_rows.append(
+                {
+                    **{
+                        key: value
+                        for key, value in row.items()
+                        if key
+                        not in {"answers", "form_team_id", "form_revision", "team_id"}
+                    },
+                    "product": safe["product"],
+                    "enquiry": safe["enquiry"] if pii else None,
+                    "custom_fields": display,
+                    "snapshot_available": available,
+                }
+            )
+        return {"data": display_rows}
+
+
+@router.post("/leads/{lead_id}/enquiries", status_code=201)
+async def create_office_enquiry(
+    lead_id: UUID, body: LeadInput, request: Request, user: User
+):
+    async with access(request, user, "leads.create") as (connection, current):
+        if "leads.view" not in current.permissions:
+            raise AccessError(403, "permission_denied")
+        lead = await get_lead(connection, current, lead_id)
+        if lead["archived_at"]:
+            raise AccessError(409, "lead_archived")
+        team_id = lead["team_id"]
+        if team_id is not None and not await accessible_team_id(
+            connection, current, team_id
+        ):
+            raise AccessError(403, "team_form_access_required")
+        if "leads.pii.view" not in current.permissions and any(
+            (body.phone, body.email, body.address, body.enquiry, body.custom_fields)
+        ):
+            raise AccessError(403, "pii_permission_required")
+        if request.headers.get("X-Lead-Form-Revision") is None:
+            raise AccessError(409, "lead_form_revision_conflict")
+        values = body.model_dump(mode="json")
+        form_context = await validate_form_answers(
+            connection, current.org_id, request, values, team_id=team_id
+        )
+        await validate_custom_field_values(
+            connection,
+            current.org_id,
+            values["custom_fields"],
+            team_id=form_context["form_team_id"],
+        )
+        enquiry_id = await record_new_enquiry(
+            connection,
+            current.org_id,
+            lead_id,
+            product=body.product,
+            enquiry=body.enquiry,
+            source_provider="office_visit",
+            answers=body.model_dump(mode="json", exclude_unset=True),
+            form_team_id=form_context["form_team_id"],
+            form_revision=form_context["revision"],
+            team_id=team_id,
+        )
+        await audit(
+            connection,
+            current.org_id,
+            current.member_id,
+            "lead.office_enquiry_created",
+            lead_id,
+        )
         return {
-            "data": [
-                {**dict(row), "product": safe["product"],
-                 "enquiry": safe["enquiry"] if pii else None}
-                for row, safe in zip(rows, protected)
-            ]
+            "id": str(lead_id),
+            "created": False,
+            "returning": True,
+            "enquiry_id": str(enquiry_id),
         }
 
 
@@ -1009,15 +1177,21 @@ async def create(body: LeadInput, request: Request, user: User):
             (body.phone, body.email, body.address, body.enquiry, body.custom_fields)
         ):
             raise AccessError(403, "pii_permission_required")
-        if body.team_id and not await accessible_team_id(connection, current, body.team_id):
+        if body.team_id and not await accessible_team_id(
+            connection, current, body.team_id
+        ):
             raise AccessError(403, "team_form_access_required")
         classification = await classify_contact(
             connection, current.org_id, body.phone, str(body.email or "")
         )
         if classification["kind"] in {"match", "review"}:
-            await validate_form_answers(
-                connection, current.org_id, request, body.model_dump(),
-                team_id=body.team_id, require_fields=False,
+            form_context = await validate_form_answers(
+                connection,
+                current.org_id,
+                request,
+                body.model_dump(),
+                team_id=body.team_id,
+                require_fields=False,
             )
         if classification["kind"] == "match":
             enquiry_id = await record_new_enquiry(
@@ -1027,6 +1201,10 @@ async def create(body: LeadInput, request: Request, user: User):
                 product=body.product,
                 enquiry=body.enquiry,
                 source_provider=body.source_provider,
+                answers=body.model_dump(mode="json", exclude_unset=True),
+                form_team_id=form_context["form_team_id"],
+                form_revision=form_context["revision"],
+                team_id=body.team_id,
             )
             await audit(
                 connection,

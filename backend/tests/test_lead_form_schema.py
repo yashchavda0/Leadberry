@@ -45,6 +45,13 @@ def test_default_form_keeps_empty_and_filled_fields_together():
     assert LeadFormSchema.model_validate(schema.model_dump()) == schema
 
 
+def test_lead_input_rejects_copy_source():
+    from app.modules.leads.schemas import LeadInput
+
+    with pytest.raises(ValidationError):
+        LeadInput.model_validate({"name": "Buyer", "copy_from_lead_id": str(uuid4())})
+
+
 @pytest.mark.asyncio
 async def test_new_team_draft_does_not_inherit_organization_section_restrictions(monkeypatch):
     from app.modules.leads.forms import read_draft

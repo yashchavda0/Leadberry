@@ -787,6 +787,16 @@ def test_database_worker_ingests_idempotently_and_preserves_manual_edits(
     if not worker_url:
         pytest.skip("Requires provisioned crm_worker role")
     client = marketplace_owner
+    owner_id = client.get("/api/v1/auth/me").json()["user_id"]
+
+    async def verify_owner():
+        async with client.app.state.identity_engine.begin() as connection:
+            await connection.execute(
+                text("UPDATE crm.app_users SET email_verified_at=now() WHERE id=:user"),
+                {"user": owner_id},
+            )
+
+    client.portal.call(verify_owner)
     account = add_account(client, "Worker account", "worker-fixture-key")
     identity = client.get("/api/v1/auth/me").json()
     org = UUID(identity["organization_id"])
@@ -859,6 +869,37 @@ def test_database_worker_ingests_idempotently_and_preserves_manual_edits(
     lead = leads[0]
     assert lead["integration_id"] == account["id"]
     assert lead["source_account_name"] == "Worker account"
+    payload["RESPONSE"][0]["UNIQUE_QUERY_ID"] = "repeat-source-id"
+    payload["RESPONSE"][0]["SENDER_NAME"] = "Returning provider name"
+    assert client.portal.call(work)
+    history = client.get(f"/api/v1/leads/{lead['id']}/enquiries")
+    assert history.status_code == 200, history.text
+    assert len(history.json()["data"]) == 2
+
+    async def repeat_snapshot():
+        async with tenant_transaction(
+            client.app.state.database_engine, org
+        ) as connection:
+            return (
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT answers,form_revision FROM crm.lead_enquiries WHERE org_id=:org AND lead_id=:lead AND reviewed_at IS NULL"
+                        ),
+                        {"org": org, "lead": UUID(lead["id"])},
+                    )
+                )
+                .mappings()
+                .one()
+            )
+
+    snapshot = client.portal.call(repeat_snapshot)
+    assert snapshot["answers"]["name"] == "Returning provider name"
+    assert snapshot["form_revision"] is None
+    assert client.portal.call(work)
+    assert len(client.get(f"/api/v1/leads/{lead['id']}/enquiries").json()["data"]) == 2
+    payload["RESPONSE"][0]["UNIQUE_QUERY_ID"] = "same-source-id"
+    lead = client.get(f"/api/v1/leads/{lead['id']}").json()
     assert (
         client.put(
             f"/api/v1/leads/{lead['id']}",

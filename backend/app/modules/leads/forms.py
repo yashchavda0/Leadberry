@@ -45,6 +45,99 @@ class FormPublishInput(FormVersionInput):
     retire: list[str] = Field(default_factory=list, max_length=200)
 
 
+class EnquiryDisplayFieldsInput(FormModel):
+    fields: list[str] = Field(default_factory=list, max_length=200)
+
+
+async def enquiry_display_form(connection, org_id, team_id):
+    if team_id is None:
+        return await current_form(connection, org_id)
+    revision = await connection.scalar(
+        text(
+            "SELECT published_revision FROM crm.team_lead_form_drafts WHERE org_id=:org AND team_id=:team"
+        ),
+        {"org": org_id, "team": team_id},
+    )
+    if not revision:
+        return {"revision": 0, "definition": {"fields": []}}
+    return await current_form(connection, org_id, team_id=team_id, revision=revision)
+
+
+@router.get("/lead-form/enquiry-fields")
+async def get_enquiry_display_fields(
+    request: Request, user: User, team_id: UUID | None = Query(None)
+):
+    async with access(request, user, "settings.view") as (connection, current):
+        form = await enquiry_display_form(connection, current.org_id, team_id)
+        selected = (
+            (
+                await connection.execute(
+                    text(
+                        "SELECT field_key FROM crm.enquiry_display_fields WHERE org_id=:org AND form_scope=:scope ORDER BY field_key"
+                    ),
+                    {
+                        "org": current.org_id,
+                        "scope": str(team_id) if team_id else "organization",
+                    },
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return {
+            "fields": [
+                field
+                for field in form["definition"]["fields"]
+                if field["source"] == "custom"
+            ],
+            "selected": selected,
+        }
+
+
+@router.put("/lead-form/enquiry-fields")
+async def set_enquiry_display_fields(
+    body: EnquiryDisplayFieldsInput,
+    request: Request,
+    user: User,
+    team_id: UUID | None = Query(None),
+):
+    async with access(request, user, "settings.manage") as (connection, current):
+        form = await enquiry_display_form(connection, current.org_id, team_id)
+        allowed = {
+            field["key"]
+            for field in form["definition"]["fields"]
+            if field["source"] == "custom"
+        }
+        selected = set(body.fields)
+        if not selected.issubset(allowed):
+            raise AccessError(422, "invalid_enquiry_display_fields")
+        scope = str(team_id) if team_id else "organization"
+        await connection.execute(
+            text(
+                "DELETE FROM crm.enquiry_display_fields WHERE org_id=:org AND form_scope=:scope"
+            ),
+            {"org": current.org_id, "scope": scope},
+        )
+        if selected:
+            await connection.execute(
+                text(
+                    "INSERT INTO crm.enquiry_display_fields(org_id,form_scope,field_key) VALUES(:org,:scope,:key)"
+                ),
+                [
+                    {"org": current.org_id, "scope": scope, "key": key}
+                    for key in sorted(selected)
+                ],
+            )
+        await audit(
+            connection,
+            current.org_id,
+            current.member_id,
+            "lead_form.enquiry_fields_updated",
+            None,
+        )
+        return {"selected": sorted(selected)}
+
+
 async def assigned_team_form(connection, org_id, team_id: UUID | None):
     if team_id is None:
         return None
@@ -131,17 +224,26 @@ async def current_form(
         assigned_team = await assigned_team_form(connection, org_id, team_id)
         if assigned_team == team_id:
             row = (
-                await connection.execute(
-                    text(
-                        "SELECT d.published_revision,r.definition FROM crm.team_lead_form_drafts d "
-                        "LEFT JOIN crm.team_lead_form_revisions r ON r.org_id=d.org_id AND r.team_id=d.team_id AND r.revision=d.published_revision "
-                        "WHERE d.org_id=:org AND d.team_id=:team" + (" FOR SHARE OF d" if lock else "")
-                    ),
-                    {"org": org_id, "team": team_id},
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT d.published_revision,r.definition FROM crm.team_lead_form_drafts d "
+                            "LEFT JOIN crm.team_lead_form_revisions r ON r.org_id=d.org_id AND r.team_id=d.team_id AND r.revision=d.published_revision "
+                            "WHERE d.org_id=:org AND d.team_id=:team"
+                            + (" FOR SHARE OF d" if lock else "")
+                        ),
+                        {"org": org_id, "team": team_id},
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row and row["definition"] is not None:
-                return {"revision": row["published_revision"], "definition": row["definition"], "form_team_id": team_id}
+                return {
+                    "revision": row["published_revision"],
+                    "definition": row["definition"],
+                    "form_team_id": team_id,
+                }
     row = (
         (
             await connection.execute(
@@ -157,7 +259,11 @@ async def current_form(
         .first()
     )
     if row and row["definition"] is not None:
-        return {"revision": row["published_revision"], "definition": row["definition"], "form_team_id": None}
+        return {
+            "revision": row["published_revision"],
+            "definition": row["definition"],
+            "form_team_id": None,
+        }
     fields = (
         (
             await connection.execute(
@@ -171,7 +277,11 @@ async def current_form(
         .mappings()
         .all()
     )
-    return {"revision": 0, "definition": default_form(fields).model_dump(), "form_team_id": None}
+    return {
+        "revision": 0,
+        "definition": default_form(fields).model_dump(),
+        "form_team_id": None,
+    }
 
 
 @router.get("/lead-form")
@@ -207,9 +317,7 @@ async def published_form(
         scope_team_id = (
             form_team_id
             if form_scope == "team"
-            else None
-            if form_scope == "organization"
-            else team_id
+            else None if form_scope == "organization" else team_id
         )
         if form_scope == "team" and scope_team_id is None:
             raise AccessError(422, "team_form_scope_required")
@@ -278,21 +386,29 @@ async def read_draft(request: Request, user: User, team_id: UUID | None = Query(
             if team is None:
                 raise AccessError(404, "team_not_found")
             row = (
-                await connection.execute(
-                    text(
-                        "SELECT version,published_revision,definition FROM crm.team_lead_form_drafts "
-                        "WHERE org_id=:org AND team_id=:team"
-                    ),
-                    {"org": current.org_id, "team": team_id},
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT version,published_revision,definition FROM crm.team_lead_form_drafts "
+                            "WHERE org_id=:org AND team_id=:team"
+                        ),
+                        {"org": current.org_id, "team": team_id},
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if row:
                 return dict(row)
             published = await current_form(connection, current.org_id, team_id=team_id)
             definition = LeadFormSchema.model_validate(published["definition"])
             for section in definition.sections:
                 section.team_ids = []
-            return {"version": 0, "published_revision": 0, "definition": definition.model_dump(mode="json")}
+            return {
+                "version": 0,
+                "published_revision": 0,
+                "definition": definition.model_dump(mode="json"),
+            }
         row = (
             (
                 await connection.execute(
@@ -316,7 +432,12 @@ async def read_draft(request: Request, user: User, team_id: UUID | None = Query(
 
 
 @router.put("/lead-form/draft")
-async def save_draft(body: FormDraftInput, request: Request, user: User, team_id: UUID | None = Query(None)):
+async def save_draft(
+    body: FormDraftInput,
+    request: Request,
+    user: User,
+    team_id: UUID | None = Query(None),
+):
     async with access(request, user, "settings.manage") as (connection, current):
         if team_id is not None:
             team = await connection.scalar(
@@ -350,7 +471,13 @@ async def save_draft(body: FormDraftInput, request: Request, user: User, team_id
                 )
             if version is None:
                 raise AccessError(409, "lead_form_version_conflict")
-            await audit(connection, current.org_id, current.member_id, "lead_form.draft_saved", team_id)
+            await audit(
+                connection,
+                current.org_id,
+                current.member_id,
+                "lead_form.draft_saved",
+                team_id,
+            )
             return {"version": version}
         params = {
             "org": current.org_id,
@@ -451,7 +578,9 @@ async def sync_definitions(
     for field in definition.fields:
         if field.key in required and field.visible_when:
             raise AccessError(422, "lead_form_status_field_hidden")
-    changes, _ = await plan_changes(connection, org_id, definition, mappings, lock=True, team_id=team_id)
+    changes, _ = await plan_changes(
+        connection, org_id, definition, mappings, lock=True, team_id=team_id
+    )
     if any(change.failing_count for change in changes):
         raise AccessError(409, "field_conversion_unresolved")
     for change in changes:
@@ -523,22 +652,35 @@ async def sync_definitions(
                     "WHERE org_id=:org AND field_key=ANY(:keys)"
                 )
             ),
-            {"org": org_id, "keys": sorted(omitted), **({"team": team_id} if team_id is not None else {})},
+            {
+                "org": org_id,
+                "keys": sorted(omitted),
+                **({"team": team_id} if team_id is not None else {}),
+            },
         )
         await audit(connection, org_id, actor, "lead_form.field_retired", None)
 
 
 @router.post("/lead-form/field-changes/preview")
-async def preview_field_changes(body: FormPreviewInput, request: Request, user: User, team_id: UUID | None = Query(None)):
+async def preview_field_changes(
+    body: FormPreviewInput,
+    request: Request,
+    user: User,
+    team_id: UUID | None = Query(None),
+):
     async with access(request, user, "settings.manage") as (connection, current):
         if team_id is not None:
             if not await connection.scalar(
-                text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"),
+                text(
+                    "SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"
+                ),
                 {"org": current.org_id, "team": team_id},
             ):
                 raise AccessError(404, "team_not_found")
             row = await connection.scalar(
-                text("SELECT definition FROM crm.team_lead_form_drafts WHERE org_id=:org AND team_id=:team"),
+                text(
+                    "SELECT definition FROM crm.team_lead_form_drafts WHERE org_id=:org AND team_id=:team"
+                ),
                 {"org": current.org_id, "team": team_id},
             )
         else:
@@ -580,34 +722,71 @@ async def preview_field_changes(body: FormPreviewInput, request: Request, user: 
 
 
 @router.post("/lead-form/publish")
-async def publish_form(body: FormPublishInput, request: Request, user: User, team_id: UUID | None = Query(None)):
+async def publish_form(
+    body: FormPublishInput,
+    request: Request,
+    user: User,
+    team_id: UUID | None = Query(None),
+):
     async with access(request, user, "settings.manage") as (connection, current):
         if team_id is not None:
             if not await connection.scalar(
-                text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"),
+                text(
+                    "SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"
+                ),
                 {"org": current.org_id, "team": team_id},
             ):
                 raise AccessError(404, "team_not_found")
             row = (
-                await connection.execute(
-                    text("SELECT version,published_revision,definition FROM crm.team_lead_form_drafts WHERE org_id=:org AND team_id=:team FOR UPDATE"),
-                    {"org": current.org_id, "team": team_id},
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT version,published_revision,definition FROM crm.team_lead_form_drafts WHERE org_id=:org AND team_id=:team FOR UPDATE"
+                        ),
+                        {"org": current.org_id, "team": team_id},
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if not row or row["version"] != body.version:
                 raise AccessError(409, "lead_form_version_conflict")
             definition = LeadFormSchema.model_validate(row["definition"])
-            await sync_definitions(connection, current.org_id, current.member_id, definition, body.option_mappings, body.retire, team_id)
+            await sync_definitions(
+                connection,
+                current.org_id,
+                current.member_id,
+                definition,
+                body.option_mappings,
+                body.retire,
+                team_id,
+            )
             revision = row["published_revision"] + 1
             await connection.execute(
-                text("INSERT INTO crm.team_lead_form_revisions(org_id,team_id,revision,definition,published_by) VALUES(:org,:team,:revision,CAST(:definition AS jsonb),:member)"),
-                {"org": current.org_id, "team": team_id, "revision": revision, "definition": definition.model_dump_json(), "member": current.member_id},
+                text(
+                    "INSERT INTO crm.team_lead_form_revisions(org_id,team_id,revision,definition,published_by) VALUES(:org,:team,:revision,CAST(:definition AS jsonb),:member)"
+                ),
+                {
+                    "org": current.org_id,
+                    "team": team_id,
+                    "revision": revision,
+                    "definition": definition.model_dump_json(),
+                    "member": current.member_id,
+                },
             )
             await connection.execute(
-                text("UPDATE crm.team_lead_form_drafts SET published_revision=:revision,version=version+1,updated_at=now() WHERE org_id=:org AND team_id=:team"),
+                text(
+                    "UPDATE crm.team_lead_form_drafts SET published_revision=:revision,version=version+1,updated_at=now() WHERE org_id=:org AND team_id=:team"
+                ),
                 {"org": current.org_id, "team": team_id, "revision": revision},
             )
-            await audit(connection, current.org_id, current.member_id, "lead_form.published", team_id)
+            await audit(
+                connection,
+                current.org_id,
+                current.member_id,
+                "lead_form.published",
+                team_id,
+            )
             return {"revision": revision, "version": body.version + 1}
         row = (
             (
@@ -658,20 +837,33 @@ async def publish_form(body: FormPublishInput, request: Request, user: User, tea
 
 
 @router.post("/lead-form/discard")
-async def discard_draft(body: FormVersionInput, request: Request, user: User, team_id: UUID | None = Query(None)):
+async def discard_draft(
+    body: FormVersionInput,
+    request: Request,
+    user: User,
+    team_id: UUID | None = Query(None),
+):
     async with access(request, user, "settings.manage") as (connection, current):
         if team_id is not None:
             if not await connection.scalar(
-                text("SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"),
+                text(
+                    "SELECT 1 FROM crm.teams WHERE org_id=:org AND id=:team AND is_active"
+                ),
                 {"org": current.org_id, "team": team_id},
             ):
                 raise AccessError(404, "team_not_found")
             row = (
-                await connection.execute(
-                    text("SELECT version FROM crm.team_lead_form_drafts WHERE org_id=:org AND team_id=:team FOR UPDATE"),
-                    {"org": current.org_id, "team": team_id},
+                (
+                    await connection.execute(
+                        text(
+                            "SELECT version FROM crm.team_lead_form_drafts WHERE org_id=:org AND team_id=:team FOR UPDATE"
+                        ),
+                        {"org": current.org_id, "team": team_id},
+                    )
                 )
-            ).mappings().first()
+                .mappings()
+                .first()
+            )
             if not row or row["version"] != body.version:
                 raise AccessError(409, "lead_form_version_conflict")
             published_revision = await connection.scalar(
@@ -682,7 +874,8 @@ async def discard_draft(body: FormVersionInput, request: Request, user: User, te
                 {"org": current.org_id, "team": team_id},
             )
             published = await current_form(
-                connection, current.org_id,
+                connection,
+                current.org_id,
                 team_id=team_id if published_revision else None,
                 revision=published_revision or None,
             )
@@ -690,10 +883,22 @@ async def discard_draft(body: FormVersionInput, request: Request, user: User, te
             for section in definition.sections:
                 section.team_ids = []
             await connection.execute(
-                text("UPDATE crm.team_lead_form_drafts SET definition=CAST(:definition AS jsonb),version=version+1,updated_at=now() WHERE org_id=:org AND team_id=:team"),
-                {"org": current.org_id, "team": team_id, "definition": definition.model_dump_json()},
+                text(
+                    "UPDATE crm.team_lead_form_drafts SET definition=CAST(:definition AS jsonb),version=version+1,updated_at=now() WHERE org_id=:org AND team_id=:team"
+                ),
+                {
+                    "org": current.org_id,
+                    "team": team_id,
+                    "definition": definition.model_dump_json(),
+                },
             )
-            await audit(connection, current.org_id, current.member_id, "lead_form.draft_discarded", team_id)
+            await audit(
+                connection,
+                current.org_id,
+                current.member_id,
+                "lead_form.draft_discarded",
+                team_id,
+            )
             return {"version": body.version + 1}
         row = (
             (
@@ -750,13 +955,15 @@ async def validate_form_answers(
     definition = LeadFormSchema.model_validate(published["definition"])
     by_key = {f"{field.source}:{field.key}": field for field in definition.fields}
     visible_sections = [
-            section for section in definition.sections
+        section
+        for section in definition.sections
         if not section.team_ids or team_id in section.team_ids
     ]
     visible_keys = {key for section in visible_sections for key in section.fields}
     while True:
         invalid = {
-            key for key in visible_keys
+            key
+            for key in visible_keys
             if by_key[key].visible_when
             and by_key[key].visible_when.field not in visible_keys
         }

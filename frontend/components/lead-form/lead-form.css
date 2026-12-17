@@ -107,14 +107,70 @@
 .lead-detail-content[hidden] { display: none; }
 .lead-detail-tabs { overflow-x: auto; max-width: 100%; flex-wrap: nowrap; }
 .lead-detail-tabs .ui-tabs-trigger { flex: 0 0 auto; }
+.lead-create-schema { width: min(100%, 1100px); min-width: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.lead-create-schema .schema-workflow .form-row > span:first-child, .lead-create-schema .schema-workflow .lead-assignment-picker > span { color: #475569; font-size: 13px; font-weight: 600; }
 .schema-section-nav { display: flex; gap: 8px; overflow-x: auto; padding: 0 0 12px; border-bottom: 1px solid var(--border); }
-.lead-picker-details { display: block; overflow-wrap: anywhere; }
 .schema-section-nav > button { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; font: inherit; font-size: 14px; padding: 10px 12px; border: 0; border-bottom: 2px solid transparent; color: var(--muted); background: transparent; cursor: pointer; }
-.schema-section-nav > button[aria-current] { border-color: #147d64; color: #11664f; }
+.lead-create-schema .schema-section-nav { gap: 4px; padding: 0 12px; }
+.lead-create-schema .schema-section-nav > button { min-height: 48px; font-weight: 600; }
+.lead-create-schema .schema-section-nav > button:hover { color: var(--primary-dark); background: #faf8ff; }
+.lead-create-schema .schema-section-nav > button[aria-current] { border-color: var(--primary); color: var(--primary-dark); }
+.lead-create-schema .schema-section-nav > button:focus-visible { outline: 2px solid var(--primary); outline-offset: -3px; }
 .schema-section-nav small { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.lead-create-schema .schema-section-header { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.lead-create-schema .schema-section-header h2 { color: var(--text); font-weight: 650; }
+.lead-create-schema .schema-field .field-label { color: #475569; font-size: 13px; font-weight: 600; }
+.lead-create-schema .schema-field .input, .lead-create-schema .schema-workflow .input, .lead-create-schema .schema-workflow .select { min-height: 44px; border-color: #d7dce5; font-size: 14px; }
+.lead-create-schema .schema-field textarea.input { min-height: 108px; line-height: 1.5; }
+.lead-create-schema .schema-field .input:focus-visible, .lead-create-schema .schema-workflow .input:focus-visible, .lead-create-schema .schema-workflow .select:focus-visible { border-color: #a78bfa; outline: 2px solid #a78bfa; outline-offset: 1px; }
 .schema-step-actions { display: flex; justify-content: space-between; padding: 0 20px 20px; }
 .schema-workflow { border-top: 1px solid var(--border); padding: 18px 20px; }
 .schema-workflow .form-grid { margin-top: 18px; }
+.lead-create-schema .schema-workflow { border-top: 0; border-bottom: 1px solid var(--border); background: #faf9ff; }
+.lead-create-schema .schema-workflow h2 { margin: 0; font-size: 15px; }
+.lead-create-schema .schema-workflow .form-grid { gap: 16px 24px; }
+.lead-create-schema .schema-workflow .schema-workflow-ownership { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.lead-create-schema .schema-workflow .lead-assignment-input { min-height: 44px; }
+.lead-create-schema .schema-workflow-more { margin-top: 16px; }
+.lead-create-schema .schema-workflow summary { margin: 0; color: var(--text); }
+.lead-create-schema .schema-workflow .form-row, .lead-create-schema .schema-workflow .lead-assignment-picker { min-width: 0; margin: 0; }
+.lead-create-schema > .form-actions { margin: 0; padding: 16px 20px; border-top: 1px solid var(--border); }
+
+.lead-create-header { justify-content: flex-start; gap: 12px; }
+.lead-create-header .lead-create-back { width: 36px; min-width: 36px; height: 36px; padding: 0; }
+.lead-create-schema { display: grid; grid-template-columns: 190px minmax(0, 1fr); grid-template-areas: "nav editor" "nav steps" "workflow workflow" "actions actions"; align-items: start; width: 100%; }
+.lead-create-schema .schema-workflow { grid-area: workflow; min-width: 0; padding: 22px 24px; border-top: 1px solid var(--border); border-bottom: 0; background: #f8f9fc; }
+.lead-create-schema .schema-workflow h2 { font-size: 14px; color: #334155; }
+.lead-create-schema .schema-workflow .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 16px; }
+.lead-create-schema .schema-workflow .schema-workflow-ownership { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.lead-create-schema .schema-workflow-more { margin-top: 12px; }
+.lead-create-schema .schema-workflow summary { color: var(--primary-dark); font-size: 13px; }
+.lead-create-schema .schema-section-nav { grid-area: nav; display: flex; flex-direction: column; align-self: stretch; gap: 4px; min-width: 0; overflow-x: hidden; padding: 16px 10px; border-right: 1px solid var(--border); border-bottom: 0; background: #f8f9fc; }
+.lead-create-schema .schema-section-nav::before { content: "Sections"; padding: 0 10px 8px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.lead-create-schema .schema-section-nav > button { justify-content: space-between; align-items: flex-start; flex: 0 0 auto; width: 100%; min-height: 42px; padding: 10px; border: 0; border-left: 3px solid transparent; border-radius: 4px; color: #475569; font-size: 13px; text-align: left; overflow-wrap: anywhere; }
+.lead-create-schema .schema-section-nav > button[aria-current] { border-left-color: var(--primary); background: #ede9fe; color: var(--primary-dark); }
+.lead-create-schema .schema-section-nav small { flex: 0 0 auto; padding-top: 1px; }
+.lead-create-schema .lead-schema-editor { grid-area: editor; min-width: 0; padding: 22px 24px; }
+.lead-create-schema .schema-section-header { margin-bottom: 20px; }
+.lead-create-schema .schema-field-grid { gap: 18px 24px; }
+.lead-create-schema .schema-step-actions { grid-area: steps; padding: 0 24px 20px; }
+.lead-create-schema > .form-actions { grid-area: actions; background: #fafbfc; }
+@media (max-width: 1100px) {
+  .lead-create-schema { grid-template-columns: 190px minmax(0, 1fr); grid-template-areas: "nav editor" "nav steps" "workflow workflow" "actions actions"; }
+  .lead-create-schema .schema-workflow { border-top: 1px solid var(--border); border-left: 0; }
+  .lead-create-schema .schema-workflow .schema-workflow-ownership { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lead-create-schema .schema-workflow-more .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .lead-create-schema { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "editor" "steps" "workflow" "actions"; }
+  .lead-create-schema .schema-section-nav { flex-direction: row; align-self: auto; max-height: none; overflow-x: auto; overflow-y: hidden; padding: 0 12px; border-right: 0; border-bottom: 1px solid var(--border); background: #fff; }
+  .lead-create-schema .schema-section-nav::before { display: none; }
+  .lead-create-schema .schema-section-nav > button { align-items: center; flex: 0 0 auto; width: auto; min-height: 48px; border-left: 0; border-bottom: 2px solid transparent; border-radius: 0; white-space: nowrap; }
+  .lead-create-schema .schema-section-nav > button[aria-current] { border-bottom-color: var(--primary); background: transparent; }
+  .lead-create-schema .lead-schema-editor { padding: 18px 16px; }
+  .lead-create-schema .schema-step-actions { padding: 0 16px 16px; }
+  .lead-create-schema .schema-workflow .schema-workflow-ownership, .lead-create-schema .schema-workflow-more .form-grid { grid-template-columns: minmax(0, 1fr); }
+}
 
 .form-builder-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .form-builder-toolbar h1 { margin: 0 0 4px; font-size: 22px; }
@@ -205,4 +261,8 @@
   .schema-workflow, .schema-step-actions { padding-left: 0; padding-right: 0; }
   .schema-workflow .form-grid { grid-template-columns: minmax(0, 1fr); }
   .lead-create-schema > .form-actions { flex-wrap: wrap; }
+  .lead-create-schema .lead-schema-editor, .lead-create-schema .schema-workflow, .lead-create-schema > .form-actions { padding-left: 16px; padding-right: 16px; }
+  .lead-create-schema .schema-workflow .schema-workflow-ownership { grid-template-columns: minmax(0, 1fr); }
+  .lead-create-schema .schema-step-actions { padding-left: 16px; padding-right: 16px; }
+  .lead-create-schema > .form-actions .ui-btn { flex: 1 1 auto; }
 }

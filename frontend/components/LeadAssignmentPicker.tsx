@@ -7,10 +7,10 @@ import { ErrorNotice, Loading, Pagination } from "./Ui";
 import Icon from "./Icon";
 import ScrollArea from "./ScrollArea";
 
-type Choice = { id: string; name?: string; display_name?: string; status?: string; is_active?: boolean; company?: string; phone?: string | null; email?: string | null };
+type Choice = { id: string; name?: string; display_name?: string; status?: string; is_active?: boolean };
 
-export default function LeadAssignmentPicker({ path, label, value, onChange, initialLabel, emptyLabel = "Unassigned", allowEmpty = true, requireActiveStatus = true, showLeadDetails = false }: {
-  path: string; label: string; value: string; onChange: (id: string, name: string) => void; initialLabel?: string; emptyLabel?: string; allowEmpty?: boolean; requireActiveStatus?: boolean; showLeadDetails?: boolean;
+export default function LeadAssignmentPicker({ path, label, value, onChange, initialLabel, emptyLabel = "Unassigned", allowEmpty = true }: {
+  path: string; label: string; value: string; onChange: (id: string, name: string) => void; initialLabel?: string; emptyLabel?: string; allowEmpty?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
@@ -47,7 +47,7 @@ export default function LeadAssignmentPicker({ path, label, value, onChange, ini
       <ScrollArea label={`${label} options`} maxHeight={220}>
       <div id={listId} className="lead-assignment-options" role="listbox" aria-label={`${label} options`}>
         {allowEmpty && <button type="button" className="lead-assignment-option" aria-pressed={!value} onClick={() => choose("", "")}><span>{emptyLabel}</span>{!value && <Icon name="check" />}</button>}
-        {list.loading ? <Loading /> : list.data?.data.map(item => <button type="button" className="lead-assignment-option" key={item.id} aria-pressed={item.id === value} disabled={requireActiveStatus && (item.status ? item.status !== "active" : item.is_active === false)} onClick={() => choose(item.id, item.display_name || item.name || item.id)}><span>{item.display_name || item.name || item.id}{showLeadDetails && [item.company, item.phone, item.email].filter(Boolean).length > 0 && <small className="lead-picker-details muted">{[item.company, item.phone, item.email].filter(Boolean).join(" | ")}</small>}</span>{item.id === value && <Icon name="check" />}{item.is_active === false && <span className="small muted">Inactive</span>}</button>)}
+        {list.loading ? <Loading /> : list.data?.data.map(item => <button type="button" className="lead-assignment-option" key={item.id} aria-pressed={item.id === value} disabled={item.status ? item.status !== "active" : item.is_active === false} onClick={() => choose(item.id, item.display_name || item.name || item.id)}><span>{item.display_name || item.name || item.id}</span>{item.id === value && <Icon name="check" />}{item.is_active === false && <span className="small muted">Inactive</span>}</button>)}
         {!list.loading && !list.error && !list.data?.data.length && <p className="muted">No matches found.</p>}
       </div>
       </ScrollArea>

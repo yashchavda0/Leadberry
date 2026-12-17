@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import DOMPurify from "isomorphic-dompurify";
-import { Copy } from "lucide-react";
 import LeadSectionEditor from "@/components/lead-form/LeadSectionEditor";
 import ChoiceControl from "@/components/lead-form/ChoiceControl";
 import LeadAccess from "@/components/leads/LeadAccess";
@@ -240,7 +239,6 @@ function Detail() {
           {lead.archived_at && <Badge variant="outline" className="lead-archived-label">Archived</Badge>}
           <div className="lead-detail-actions">
             <Button variant="outline" size="sm" onClick={resource.reload}>Reload</Button>
-            {can("leads.create") && !lead.archived_at && <Button variant="outline" size="sm" asChild><Link href={`/leads/new?copy_from=${encodeURIComponent(lead.id)}`}><Copy size={16} />Copy lead</Link></Button>}
             <LeadExport leadId={lead.id} />
             {can("users.manage") && can("leads.share") && <LeadAccess key={lead.id} leadId={lead.id} />}
             {can(lead.archived_at ? "leads.restore" : "leads.archive") && <Button variant="outline" size="sm" disabled={busy} onClick={archive}>{lead.archived_at ? "Restore" : "Archive"}</Button>}

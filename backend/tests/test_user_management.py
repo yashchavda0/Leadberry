@@ -500,9 +500,13 @@ def test_existing_lead_links_remain_visible_without_copy_creation(owner):
     second_id = UUID(second.json()["id"])
 
     async def link_existing():
-        async with tenant_transaction(owner.app.state.database_engine, org_id) as connection:
+        async with tenant_transaction(
+            owner.app.state.database_engine, org_id
+        ) as connection:
             await connection.execute(
-                text("UPDATE crm.leads SET copy_group_id=:group_id WHERE org_id=:org AND id=:id"),
+                text(
+                    "UPDATE crm.leads SET copy_group_id=:group_id WHERE org_id=:org AND id=:id"
+                ),
                 {"org": org_id, "id": second_id, "group_id": first_id},
             )
 
@@ -510,7 +514,9 @@ def test_existing_lead_links_remain_visible_without_copy_creation(owner):
     related = owner.get(f"/api/v1/leads/{first_id}/related")
     assert related.status_code == 200, related.text
     assert any(row["id"] == str(second_id) for row in related.json()["data"])
-    rejected = owner.post("/api/v1/leads", json={"name": "Buyer", "copy_from_lead_id": str(first_id)})
+    rejected = owner.post(
+        "/api/v1/leads", json={"name": "Buyer", "copy_from_lead_id": str(first_id)}
+    )
     assert rejected.status_code == 422
 
 

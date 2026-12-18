@@ -23,6 +23,7 @@ from app.modules.leads.form_schema import (
 from app.core.settings import Settings
 from app.main import create_app
 from app.modules.leads.routes import apply_status_rules, validate_custom_field_values
+from app.modules.leads.schemas import LeadCreateInput
 from app.modules.identity.service import AccessError, Principal
 from app.modules.leads.forms import form_for_team, validate_form_answers
 from app.modules.leads.section_access import protect_section_update, restrict_lead_rows
@@ -43,6 +44,14 @@ def test_default_form_keeps_empty_and_filled_fields_together():
     assert "custom:budget" in schema.sections[0].fields
     assert "builtin:email" in schema.sections[0].fields
     assert LeadFormSchema.model_validate(schema.model_dump()) == schema
+
+
+def test_lead_create_accepts_optional_copy_source():
+    source_id = uuid4()
+    copied = LeadCreateInput(name="Copied lead", copy_from_lead_id=source_id)
+    regular = LeadCreateInput(name="Regular lead")
+    assert copied.copy_from_lead_id == source_id
+    assert regular.copy_from_lead_id is None
 
 
 def test_lead_input_rejects_copy_source():
@@ -230,6 +239,51 @@ async def test_team_section_answers_are_redacted_from_lead_payloads(monkeypatch,
     else:
         assert result[0]["company"] == ""
         assert result[0]["custom_fields"] == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pii", [False, True])
+async def test_related_lead_custom_fields_respect_permissions_and_form_scope(monkeypatch, pii):
+    from app.modules.leads.routes import related_leads
+
+    organization_id, member_id, team_id, other_team_id = uuid4(), uuid4(), uuid4(), uuid4()
+    principal = Principal(organization_id, member_id, uuid4(), uuid4(), False,
+                          frozenset({"leads.view", *(["leads.pii.view"] if pii else [])}), "own")
+    schema = default_form([
+        {"field_key": "budget", "label": "Budget", "field_type": "text", "options": []},
+        {"field_key": "private_note", "label": "Private note", "field_type": "text", "options": []},
+    ]).model_dump(mode="json")
+    schema["fields"].append(FormField(source="custom", key="show_budget", label="Show budget", field_type="boolean").model_dump(mode="json"))
+    schema["sections"][0]["fields"].append("custom:show_budget")
+    next(field for field in schema["fields"] if field["key"] == "budget")["visible_when"] = {"field": "custom:show_budget", "operator": "equals", "value": True}
+    schema["sections"][0]["fields"].remove("custom:private_note")
+    schema["sections"].append({"id": "private", "label": "Private", "fields": ["custom:private_note"], "team_ids": [str(team_id)]})
+    rows = [
+        {"id": uuid4(), "team_id": team_id, "form_team_id": None, "form_revision": 1,
+         "custom_fields": {"budget": "100", "show_budget": False, "private_note": "secret"} if pii else {}},
+        {"id": uuid4(), "team_id": other_team_id, "form_team_id": other_team_id, "form_revision": 1,
+         "custom_fields": {"budget": "other form"} if pii else {}},
+        {"id": uuid4(), "team_id": None, "form_team_id": None, "form_revision": 1,
+         "custom_fields": {"budget": "200", "show_budget": True} if pii else {}},
+    ]
+    result = MagicMock()
+    result.mappings.return_value.all.return_value = rows
+    connection = SimpleNamespace(execute=AsyncMock(return_value=result), scalar=AsyncMock(return_value=None))
+
+    @asynccontextmanager
+    async def fake_access(*args):
+        yield connection, principal
+
+    monkeypatch.setattr("app.modules.leads.routes.access", fake_access)
+    monkeypatch.setattr("app.modules.leads.routes.get_lead", AsyncMock(return_value={"form_team_id": None, "phone": "", "email": ""}))
+    monkeypatch.setattr("app.modules.leads.section_access.current_form", AsyncMock(return_value={"definition": schema}))
+    response = await related_leads(uuid4(), None, None, limit=25, after=None)
+    assert response["data"][0]["custom_fields"] == ({"show_budget": False} if pii else {})
+    assert response["data"][1]["custom_fields"] == {}
+    assert response["data"][2]["custom_fields"] == ({"budget": "200", "show_budget": True} if pii else {})
+    query = str(connection.execute.call_args.args[0])
+    assert ("l.custom_fields" in query) is pii
+    assert ("'{}'::jsonb AS custom_fields" in query) is not pii
 
 
 @pytest.mark.asyncio

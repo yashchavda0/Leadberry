@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
-import { crm, errorMessage, type Status } from "@/lib/crm";
-import { type Answers, type PublishedForm, answerPayload, hasAnswer, validateForm, visible } from "@/lib/lead-form";
+import { crm, errorMessage, type Lead, type Status } from "@/lib/crm";
+import { type Answers, type PublishedForm, answerPayload, hasAnswer, leadAnswers, validateForm, visible } from "@/lib/lead-form";
 import { useResource } from "@/lib/hooks";
 import { useSession } from "@/components/Session";
 import { useNotify } from "@/components/Notifications";
@@ -15,6 +15,10 @@ import SectionFields from "./SectionFields";
 
 export default function LeadCreateForm() {
   const { can, identity } = useSession();
+  const searchParams = useSearchParams();
+  const copyFrom = searchParams.get("copy_from");
+  const sourceLead = useResource<Lead>(copyFrom ? `/leads/${encodeURIComponent(copyFrom)}` : null);
+  const sourceForm = useResource<PublishedForm>(sourceLead.data ? sourceLead.data.team_id ? `/lead-form?team_id=${encodeURIComponent(sourceLead.data.team_id)}` : "/lead-form" : null);
   const [team, setTeam] = useState("");
   const published = useResource<PublishedForm>(team ? `/lead-form?team_id=${team}` : "/lead-form");
   const options = useResource<{ statuses: (Status & { required_fields?: string[]; is_default?: boolean })[] }>("/leads/options");
@@ -25,6 +29,7 @@ export default function LeadCreateForm() {
   const [source, setSource] = useState("manual");
   const [followUp, setFollowUp] = useState("");
   const [busy, setBusy] = useState(false);
+  const [prefilledLeadId, setPrefilledLeadId] = useState("");
   const root = useRef<HTMLFormElement>(null);
   const notify = useNotify();
   const router = useRouter();
@@ -35,12 +40,25 @@ export default function LeadCreateForm() {
   const section = schema?.sections.find(item => item.id === sectionId) || schema?.sections[0];
   const sectionIndex = schema?.sections.findIndex(item => item.id === section?.id) ?? 0;
   const dirty = Object.values(values).some(hasAnswer) || Boolean(team || statusId || followUp || source !== "manual" || assignee !== (identity?.membership_id || ""));
-  const goBack = () => { if (!dirty || window.confirm("Discard this unsaved lead?")) router.push("/leads"); };
+  const goBack = () => { if (!dirty || window.confirm("Discard this unsaved lead?")) router.push(copyFrom ? `/leads/${encodeURIComponent(copyFrom)}` : "/leads"); };
   useEffect(() => {
     const handler = (event: BeforeUnloadEvent) => { if (dirty) event.preventDefault(); };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty]);
+
+  useEffect(() => {
+    if (!copyFrom || !sourceLead.data || !sourceForm.data || prefilledLeadId === copyFrom) return;
+    const sourceTeam = sourceLead.data.team_id || "";
+    if (team !== sourceTeam) {
+      setTeam(sourceTeam);
+      return;
+    }
+    const allowed = new Set(sourceForm.data.definition.fields.map(field => `${field.source}:${field.key}`));
+    setValues(Object.fromEntries(Object.entries(leadAnswers(sourceLead.data)).filter(([key]) => allowed.has(key))));
+    setPrefilledLeadId(copyFrom);
+    setSectionId("lead");
+  }, [copyFrom, sourceLead.data, sourceForm.data, prefilledLeadId, team]);
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -61,18 +79,19 @@ export default function LeadCreateForm() {
         assigned_membership_id: can("leads.assign") ? assignee || null : identity?.membership_id || null,
         team_id: team || null, source_provider: source,
         next_follow_up_at: followUp ? new Date(followUp).toISOString() : null,
+        ...(copyFrom ? { copy_from_lead_id: copyFrom } : {}),
       }) });
       if (result.needs_review) notify.warning("Enquiry queued for review.");
       else if (result.returning) notify.success("Returning lead: new enquiry recorded.");
       else notify.success("Lead created.");
-      if (another) { setValues({}); setSectionId("lead"); setStatusId(""); setTeam(""); setSource("manual"); setFollowUp(""); setAssignee(identity?.membership_id || ""); }
+      if (another) { setValues({}); setPrefilledLeadId(copyFrom || ""); setSectionId("lead"); setStatusId(""); setTeam(""); setSource("manual"); setFollowUp(""); setAssignee(identity?.membership_id || ""); }
       else { setValues({}); router.push(`/leads/${result.id}`); }
     } catch (failure) { notify.error(errorMessage(failure), { title: "Lead could not be created" }); }
     finally { setBusy(false); }
   }
-  const header = <div className="page-header lead-create-header"><Button type="button" variant="outline" className="lead-create-back" aria-label="Back to leads" title="Back to leads" disabled={busy} onClick={goBack}><ChevronLeft size={18} /></Button><h1>New lead</h1></div>;
-  if (published.loading || options.loading) return <>{header}<Loading /></>;
-  if (published.error || options.error) return <>{header}<ErrorNotice error={published.error || options.error} onRetry={() => { published.reload(); options.reload(); }} what="lead form" /></>;
+  const header = <div className="page-header lead-create-header"><Button type="button" variant="outline" className="lead-create-back" aria-label="Back to leads" title="Back to leads" disabled={busy} onClick={goBack}><ChevronLeft size={18} /></Button><h1>{copyFrom ? "Copy lead" : "New lead"}</h1></div>;
+  if (published.loading || options.loading || sourceLead.loading || sourceForm.loading) return <>{header}<Loading /></>;
+  if (published.error || options.error || sourceLead.error || sourceForm.error) return <>{header}<ErrorNotice error={published.error || options.error || sourceLead.error || sourceForm.error} onRetry={() => { published.reload(); options.reload(); sourceLead.reload(); sourceForm.reload(); }} what={copyFrom ? "source lead" : "lead form"} /></>;
   if (!schema || !section) return header;
   return <>{header}<form ref={root} onSubmit={save} className="lead-create-schema" noValidate>
     <nav className="schema-section-nav" aria-label="Lead form sections">{schema.sections.map(item => {

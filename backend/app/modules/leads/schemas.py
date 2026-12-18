@@ -66,6 +66,10 @@ class LeadInput(Input):
         return fields
 
 
+class LeadCreateInput(LeadInput):
+    copy_from_lead_id: UUID | None = None
+
+
 class LeadUpdate(LeadInput):
     row_version: int = Field(ge=1)
 

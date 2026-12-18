@@ -54,7 +54,22 @@ def visibility(user: Principal) -> str:
     return own
 
 
-def fields(user: Principal) -> str:
+def page_duplicate_matches(pii: bool) -> str:
+    matches = (
+        "SELECT page.id AS lead_id, candidate.id AS duplicate_id "
+        "FROM lead_page page JOIN candidates candidate ON candidate.match_copy=page.match_copy"
+    )
+    if pii:
+        matches += (
+            " UNION SELECT page.id, candidate.id FROM lead_page page JOIN candidates candidate "
+            "ON candidate.match_phone=page.match_phone WHERE page.match_phone IS NOT NULL"
+            " UNION SELECT page.id, candidate.id FROM lead_page page JOIN candidates candidate "
+            "ON candidate.match_email=page.match_email WHERE page.match_email IS NOT NULL"
+        )
+    return matches
+
+
+def fields(user: Principal, duplicate_count: str | None = None) -> str:
     pii = "leads.pii.view" in user.permissions
     contacts = (
         "l.phone,l.email,l.address,l.enquiry,l.custom_fields"
@@ -67,6 +82,12 @@ def fields(user: Principal) -> str:
         if pii
         else ""
     )
+    duplicate_count = duplicate_count or (
+        "(SELECT count(*) FROM crm.leads duplicate "
+        f"WHERE duplicate.org_id=l.org_id AND duplicate.archived_at IS NULL AND {visibility(user).replace('l.', 'duplicate.')} AND ("
+        "COALESCE(duplicate.copy_group_id,duplicate.id)=COALESCE(l.copy_group_id,l.id)"
+        f"{contact_matches}))"
+    )
     return (
         "l.id,l.name,l.company,l.city,l.state,l.product,l.source_provider,l.source_record_id,l.status_id,"
         "l.integration_id,a.name AS source_account_name,l.backfill_id,"
@@ -75,10 +96,7 @@ def fields(user: Principal) -> str:
         "(SELECT count(*) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id) AS enquiry_count,"
         "(SELECT count(*) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id AND e.reviewed_at IS NULL) AS pending_enquiry_count,"
         "(SELECT max(e.received_at) FROM crm.lead_enquiries e WHERE e.org_id=l.org_id AND e.lead_id=l.id) AS latest_enquiry_at,"
-        "(SELECT count(*) FROM crm.leads duplicate "
-        f"WHERE duplicate.org_id=l.org_id AND duplicate.archived_at IS NULL AND {visibility(user).replace('l.', 'duplicate.')} AND ("
-        "COALESCE(duplicate.copy_group_id,duplicate.id)=COALESCE(l.copy_group_id,l.id)"
-        f"{contact_matches})) AS duplicate_lead_count,"
+        f"{duplicate_count} AS duplicate_lead_count,"
         f"{contacts},{'false' if pii else 'true'} AS pii_redacted"
     )
 

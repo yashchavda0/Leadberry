@@ -2,6 +2,285 @@ import { expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { homeFor, type Identity } from "../lib/crm";
 
+test("copy lead opens editable prefilled new lead form", async ({ page }) => {
+  const field = (source: "builtin" | "custom", key: string, label: string, fieldType = "text") => ({ source, key, label, field_type: fieldType, options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null });
+  const fields = [field("builtin", "name", "Name"), field("builtin", "company", "Company"), field("builtin", "phone", "Phone"), field("builtin", "product", "Product"), field("builtin", "enquiry", "Enquiry", "textarea"), field("builtin", "tags", "Tags"), field("custom", "budget", "Budget", "number")];
+  const definition = { fields, sections: [{ id: "lead", label: "Lead details", fields: fields.map(item => `${item.source}:${item.key}`) }] };
+  const source = { id: "source-1", name: "Existing buyer", company: "Acme", phone: "1234567890", email: null, city: "London", state: "", address: "", product: "Old product", enquiry: "Existing requirements", tags: ["returning"], custom_fields: { budget: 120 }, team_id: null, form_team_id: null, form_revision: 3, status_id: "new", status: "New", status_color: "#15803d", source_provider: "manual", assignee: "Owner", assigned_membership_id: "member", team_name: null, next_follow_up_at: null, archived_at: null, row_version: 1, received_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", status_changed_at: "2026-01-01T00:00:00Z", enquiry_count: 1, duplicate_lead_count: 1, pii_redacted: false };
+  let submitted: Record<string, unknown> | null = null;
+  await page.route("**/api/v1/**", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["leads.view", "leads.create", "leads.pii.view"], data_scope: "all", landing_page: "/leads", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/leads/source-1") return route.fulfill({ json: source });
+    if (path === "/lead-form") return route.fulfill({ json: { revision: 3, definition } });
+    if (path === "/leads/options") return route.fulfill({ json: { statuses: [{ id: "new", name: "New", color: "#15803d", is_default: true, required_fields: [] }] } });
+    if (path === "/leads" && request.method() === "POST") { submitted = request.postDataJSON(); return route.fulfill({ status: 201, json: { id: "copied-1", created: true } }); }
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.goto("http://127.0.0.1:3000/leads/source-1");
+  await page.getByRole("link", { name: "Copy lead" }).click();
+  await expect(page).toHaveURL(/\/leads\/new\?copy_from=source-1$/);
+  await expect(page.getByRole("heading", { name: "Copy lead", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("Existing buyer");
+  await expect(page.getByLabel("Product", { exact: true })).toHaveValue("Old product");
+  await expect(page.getByLabel("Budget", { exact: true })).toHaveValue("120");
+  await page.getByLabel("Product", { exact: true }).fill("New product");
+  await page.getByRole("button", { name: "Create lead", exact: true }).click();
+  await expect.poll(() => submitted).toMatchObject({ copy_from_lead_id: "source-1", name: "Existing buyer", product: "New product", custom_fields: { budget: 120 } });
+  await page.goto("http://127.0.0.1:3000/leads/source-1");
+  await page.getByRole("link", { name: "Copy lead" }).click();
+  page.once("dialog", dialog => void dialog.accept());
+  await page.getByRole("button", { name: "Back to leads" }).click();
+  await expect(page).toHaveURL(/\/leads\/source-1$/);
+});
+
+test("lead pagination jumps directly and keeps its position while loading", async ({ page }) => {
+  const base = { company: "", phone: "", email: null, city: "", state: "", address: "", product: "", enquiry: "", status_id: "new", status: "New", status_color: "#777777", assignee: "Owner", assigned_membership_id: "member", team_id: null, source_provider: "manual", tags: [], custom_fields: {}, next_follow_up_at: null, archived_at: null, row_version: 1, received_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", status_changed_at: "2026-01-01T00:00:00Z", pii_redacted: false };
+  const leads = Array.from({ length: 250 }, (_, index) => ({ ...base, id: `lead-${index + 1}`, name: `Lead ${index + 1}` }));
+  const requests: string[] = [];
+  let releaseJump: (() => void) | undefined;
+  let delayJump = true;
+  await page.route("**/api/v1/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["leads.view", "leads.pii.view"], data_scope: "all", landing_page: "/leads", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/lead-table-preferences") return route.fulfill({ json: { columns: ["name"] } });
+    if (path === "/leads/options") return route.fulfill({ json: { statuses: [{ id: "new", name: "New", color: "#777777", type: "new" }], custom_fields: [], sources: [], accounts: [] } });
+    if (path === "/lead-form") return route.fulfill({ json: { revision: 1, definition: { fields: [], sections: [{ id: "lead", label: "Lead details", fields: [] }] } } });
+    if (path === "/leads") {
+      requests.push(url.searchParams.toString());
+      const offset = Number(url.searchParams.get("offset") || (url.searchParams.get("after")?.replace("cursor-", "") ?? 0));
+      if (offset === 225 && delayJump) { delayJump = false; await new Promise<void>(resolve => { releaseJump = resolve; }); }
+      const limit = Number(url.searchParams.get("limit") || 25);
+      return route.fulfill({ json: { data: leads.slice(offset, offset + limit), next_cursor: offset + limit < leads.length ? `cursor-${offset + limit}` : null, total: offset ? null : leads.length } });
+    }
+    const match = path.match(/^\/leads\/lead-(\d+)$/);
+    if (match) return route.fulfill({ json: leads[Number(match[1]) - 1] });
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.goto("http://127.0.0.1:3000/leads?q=buyer");
+  await expect(page.getByRole("link", { name: "Lead 1", exact: true })).toBeVisible();
+  const pagination = page.getByRole("navigation", { name: "Pagination" });
+  const pagerLayout = await pagination.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const size = element.querySelector(".pager-page-size")!.getBoundingClientRect();
+    const range = element.querySelector(".pager-range")!.getBoundingClientRect();
+    const controls = element.querySelector(".pager-controls")!.getBoundingClientRect();
+    return { left: size.left, rangeCenter: (range.left + range.right) / 2, center: (bounds.left + bounds.right) / 2, right: controls.right, width: bounds.right };
+  });
+  expect(pagerLayout.left).toBeLessThan(pagerLayout.rangeCenter);
+  expect(Math.abs(pagerLayout.rangeCenter - pagerLayout.center)).toBeLessThan(2);
+  expect(pagerLayout.right).toBeGreaterThan(pagerLayout.rangeCenter);
+  await expect(pagination.locator(".pager-range")).toHaveText("Records 1–25 of 250");
+  const initialPosition = await pagination.evaluate(element => element.getBoundingClientRect().top + window.scrollY);
+  const initialRequestCount = requests.length;
+  await page.getByLabel("Page number").fill("10");
+  await page.getByLabel("Page number").press("Enter");
+  await expect.poll(() => Boolean(releaseJump)).toBe(true);
+  await expect(page.locator(".leads-table-loading")).toHaveAttribute("aria-busy", "true");
+  await expect(page.locator(".leads-table-loading")).toContainText("Lead 1");
+  expect(Math.abs(await pagination.evaluate(element => element.getBoundingClientRect().top + window.scrollY) - initialPosition)).toBeLessThan(2);
+  releaseJump!();
+  await expect(page.getByRole("link", { name: "Lead 226", exact: true })).toBeVisible();
+  expect(requests.slice(initialRequestCount).map(request => new URLSearchParams(request).get("offset"))).toEqual(["225"]);
+  expect(requests.every(request => new URLSearchParams(request).get("q") === "buyer")).toBeTruthy();
+  await page.getByRole("link", { name: "Lead 226", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Lead 226", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Previous lead" }).click();
+  await expect(page.getByRole("heading", { name: "Lead 225", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to leads" }).click();
+  await expect(page.getByRole("link", { name: "Lead 225", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Page number")).toHaveValue("9");
+  await pagination.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Lead 226", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Page number")).toHaveValue("10");
+  await pagination.getByRole("button", { name: "Previous", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Lead 225", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Page number")).toHaveValue("9");
+  await page.getByLabel("Rows per page").selectOption("50");
+  await expect(page.getByRole("link", { name: "Lead 1", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Page number")).toHaveValue("1");
+  const beforeInvalidJump = requests.length;
+  await page.getByLabel("Page number").fill("6");
+  await page.getByLabel("Page number").press("Enter");
+  expect(requests.length).toBe(beforeInvalidJump);
+  await page.setViewportSize({ width: 320, height: 720 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+});
+
+test("repeated leads show selected custom fields from each matching record", async ({ page }) => {
+  const field = (key: string, label: string, fieldType = "text") => ({ source: "custom", key, label, field_type: fieldType, options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null });
+  const extraFields = Array.from({ length: 12 }, (_, index) => field(`sample_${index + 1}`, `Sample: Existing customer reference detail ${index + 1}`));
+  const lead = { id: "lead-1", name: "Buyer", company: "", phone: "1234567890", email: null, city: "", state: "", address: "", product: "", enquiry: "", status_id: "new", status: "New", status_color: "#777777", assignee: null, assigned_membership_id: null, team_id: null, form_team_id: null, form_revision: 1, source_provider: "manual", tags: [], custom_fields: {}, next_follow_up_at: null, archived_at: null, row_version: 1, received_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", status_changed_at: "2026-01-01T00:00:00Z", pii_redacted: false, duplicate_lead_count: 3 };
+  let pii = true;
+  let singleRow = false;
+  await page.route("**/api/v1/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: pii ? ["leads.view", "leads.pii.view"] : ["leads.view"], data_scope: "all", landing_page: "/leads", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/lead-form") {
+      const current = !url.searchParams.has("revision");
+      const currentFields = [field("budget", "Budget", "number"), ...(current ? [field("approved", "Approved", "boolean"), ...extraFields] : [])];
+      return route.fulfill({ json: { revision: current ? 2 : 1, form_team_id: null, definition: { fields: currentFields, sections: [{ id: "lead", label: "Lead details", fields: current ? currentFields.map(item => `${item.source}:${item.key}`) : ["custom:budget"] }] } } });
+    }
+    if (path === "/leads/lead-1") return route.fulfill({ json: { ...lead, pii_redacted: !pii } });
+    if (path === "/leads/lead-1/related") return route.fulfill({ json: { data: [
+      { ...lead, id: "lead-2", name: "First", custom_fields: pii ? { budget: 0, approved: false } : {}, phone_match: true, email_match: false, copy_match: false },
+      { ...lead, id: "lead-3", name: "Second", custom_fields: pii ? { budget: 500, approved: true } : {}, phone_match: true, email_match: false, copy_match: false },
+    ].slice(0, singleRow ? 1 : 2), next_cursor: null } });
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.goto("http://127.0.0.1:3000/leads/lead-1?tab=repeated");
+  const section = page.getByRole("region", { name: "Possible matching leads" });
+  await section.getByText("Columns", { exact: true }).click();
+  const fieldOptions = page.locator(".related-column-options > label");
+  await expect(fieldOptions).toHaveCount(14);
+  await expect(fieldOptions.first()).toHaveCSS("display", "grid");
+  const firstFieldOption = await fieldOptions.nth(0).boundingBox();
+  const secondFieldOption = await fieldOptions.nth(1).boundingBox();
+  expect(secondFieldOption!.y).toBeGreaterThanOrEqual(firstFieldOption!.y + firstFieldOption!.height);
+  await page.getByRole("checkbox", { name: "Budget" }).check();
+  await page.getByRole("checkbox", { name: "Approved" }).check();
+  await section.getByText("Columns", { exact: true }).click();
+  await expect(section.getByRole("row").filter({ hasText: "First" }).getByText("0", { exact: true })).toBeVisible();
+  await expect(section.getByRole("row").filter({ hasText: "First" }).getByText("No", { exact: true })).toBeVisible();
+  await expect(section.getByRole("row").filter({ hasText: "Second" }).getByText("500", { exact: true })).toBeVisible();
+  await expect(section.getByRole("row").filter({ hasText: "Second" }).getByText("Yes", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(section.getByRole("columnheader", { name: "Budget" })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+  await section.getByText("Columns", { exact: true }).click();
+  const menuBounds = await page.locator(".related-column-picker-content").boundingBox();
+  expect(menuBounds!.x).toBeGreaterThanOrEqual(0);
+  expect(menuBounds!.x + menuBounds!.width).toBeLessThanOrEqual(390);
+  await section.getByText("Columns", { exact: true }).click();
+  await page.setViewportSize({ width: 1039, height: 220 });
+  await section.getByText("Columns", { exact: true }).click();
+  const shortMenu = page.locator(".related-column-picker-content");
+  const shortMenuBounds = await shortMenu.boundingBox();
+  const triggerBounds = await section.locator(".related-column-picker-trigger").boundingBox();
+  const optionsViewport = shortMenu.locator(".related-column-options");
+  await optionsViewport.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  const lastOption = optionsViewport.getByRole("checkbox", { name: "Sample: Existing customer reference detail 12" });
+  const lastOptionBounds = await lastOption.locator("xpath=..").boundingBox();
+  const viewportBounds = await optionsViewport.boundingBox();
+  expect(await shortMenu.getAttribute("data-side")).toBe("top");
+  expect(shortMenuBounds!.y).toBeGreaterThanOrEqual(0);
+  expect(shortMenuBounds!.y + shortMenuBounds!.height).toBeLessThanOrEqual(220);
+  expect(lastOptionBounds!.y).toBeGreaterThanOrEqual(viewportBounds!.y);
+  expect(lastOptionBounds!.y + lastOptionBounds!.height).toBeLessThanOrEqual(viewportBounds!.y + viewportBounds!.height);
+  expect(await optionsViewport.evaluate(element => element.scrollTop + element.clientHeight)).toBeGreaterThanOrEqual(await optionsViewport.evaluate(element => element.scrollHeight - 1));
+  await section.getByText("Columns", { exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  singleRow = true;
+  await page.reload();
+  const singleLeadRow = section.locator(".related-lead");
+  await expect(singleLeadRow).toHaveCount(1);
+  await expect(section.locator(".related-leads-scroll")).toHaveClass(/has-single-lead/);
+  const singleRowLayout = await singleLeadRow.evaluate(element => ({
+    columns: getComputedStyle(element).gridTemplateColumns.trim().split(/\s+/).length,
+    cells: [...element.querySelectorAll("td")].map(cell => {
+      const rect = cell.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= window.innerWidth;
+    }),
+  }));
+  expect(singleRowLayout.columns).toBe(1);
+  expect(singleRowLayout.cells.every(Boolean)).toBeTruthy();
+  pii = false;
+  await page.reload();
+  await expect(section.getByText("Columns", { exact: true })).toHaveCount(0);
+  await expect(section.getByText("500", { exact: true })).toHaveCount(0);
+});
+
+test("lead navigation follows filtered page sorting and protects unsaved edits", async ({ page }) => {
+  const base = { company: "", phone: "", email: null, city: "", state: "", address: "", product: "", enquiry: "", status_id: "new", status: "New", status_color: "#777777", assignee: "Owner", assigned_membership_id: "member", team_id: null, source_provider: "manual", tags: [], custom_fields: {}, next_follow_up_at: null, archived_at: null, row_version: 1, received_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", status_changed_at: "2026-01-01T00:00:00Z", pii_redacted: false };
+  const leads = [
+    { ...base, id: "lead-bob", name: "Bob" },
+    { ...base, id: "lead-claire", name: "Claire" },
+    { ...base, id: "lead-zoe", name: "Zoe" },
+    { ...base, id: "lead-charlie", name: "Charlie" },
+    { ...base, id: "lead-xavier", name: "Xavier" },
+  ];
+  let revokeClaire = false;
+  const listRequests: string[] = [];
+  await page.route("**/api/v1/**", async route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace("/api/v1", "");
+    if (path === "/auth/me") return route.fulfill({ json: { organization_id: "org", membership_id: "member", user_id: "user", display_name: "Owner", is_owner: true, permissions: ["leads.view", "leads.edit", "leads.pii.view"], data_scope: "all", landing_page: "/leads", access_mode: "full" } });
+    if (path === "/organizations/me") return route.fulfill({ json: { id: "org", slug: "qa", name: "QA", timezone: "UTC", status: "active" } });
+    if (path === "/lead-table-preferences") return route.fulfill({ json: { columns: ["name"] } });
+    if (path === "/leads/options") return route.fulfill({ json: { statuses: [{ id: "new", name: "New", color: "#777777", type: "new" }], custom_fields: [], sources: [], accounts: [] } });
+    if (path === "/lead-form") return route.fulfill({ json: { revision: 1, definition: { fields: [{ source: "custom", key: "budget", label: "Budget", field_type: "number", options: [], required: false, help_text: "", width: "half", minimum: null, maximum: null, max_length: 1000, visible_when: null }], sections: [{ id: "lead", label: "Lead details", fields: [] }, { id: "extra", label: "Extra details", fields: ["custom:budget"] }] } } });
+    if (path === "/leads") {
+      listRequests.push(url.searchParams.toString());
+      const secondPage = url.searchParams.get("after") === "cursor-1";
+      const data = secondPage ? [leads[4], leads[3]] : [leads[2], ...(revokeClaire ? [] : [leads[1]]), leads[0]];
+      return route.fulfill({ json: { data, next_cursor: secondPage ? null : "cursor-1", total: secondPage ? null : 5 } });
+    }
+    const match = path.match(/^\/leads\/(lead-[^/]+)$/);
+    if (match) return route.fulfill({ json: leads.find(lead => lead.id === match[1]) });
+    return route.fulfill({ json: { data: [], next_cursor: null, total: 0 } });
+  });
+  await page.goto("http://127.0.0.1:3000/leads?q=buyer");
+  await page.getByRole("button", { name: "Sort by Name" }).click();
+  await page.getByRole("link", { name: "Bob", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Bob", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Previous lead" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Previous lead" })).toHaveText("Previous");
+  await expect(page.getByRole("button", { name: "Next lead" })).toHaveText("Next");
+  revokeClaire = true;
+  await page.getByLabel("Name", { exact: true }).fill("Unsaved name");
+  page.once("dialog", dialog => void dialog.dismiss());
+  await page.getByRole("button", { name: "Next lead" }).click();
+  await expect(page.getByRole("heading", { name: "Bob", exact: true })).toBeVisible();
+  page.once("dialog", dialog => void dialog.accept());
+  await page.getByRole("button", { name: "Next lead" }).click();
+  await expect(page.getByRole("heading", { name: "Zoe", exact: true })).toBeVisible();
+  await page.locator("#lead-status-note").fill("Unsaved status note");
+  page.once("dialog", dialog => void dialog.dismiss());
+  await page.getByRole("button", { name: "Next lead" }).click();
+  await expect(page.getByRole("heading", { name: "Zoe", exact: true })).toBeVisible();
+  await page.locator("#lead-status-note").clear();
+  await page.getByRole("tab", { name: "Timeline" }).click();
+  await page.locator(".lead-activity-form input").fill("Unsaved activity");
+  page.once("dialog", dialog => void dialog.dismiss());
+  await page.getByRole("button", { name: "Next lead" }).click();
+  await expect(page.getByRole("heading", { name: "Zoe", exact: true })).toBeVisible();
+  await page.locator(".lead-activity-form input").clear();
+  await page.getByRole("tab", { name: "Lead Details", exact: true }).click();
+  await page.getByRole("tab", { name: "Extra details" }).click();
+  await page.getByLabel("Budget", { exact: true }).fill("200");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("button", { name: "Next lead" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Next lead" })).toHaveText("Next");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
+  page.once("dialog", dialog => void dialog.accept());
+  await page.getByRole("button", { name: "Next lead" }).click();
+  await expect(page.getByRole("heading", { name: "Charlie", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Next lead" }).click();
+  await expect(page.getByRole("heading", { name: "Xavier", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Next lead" })).toBeDisabled();
+  await page.getByRole("button", { name: "Previous lead" }).click();
+  await expect(page.getByRole("heading", { name: "Charlie", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to leads" }).click();
+  await expect(page.getByRole("link", { name: "Charlie", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sort by Name" }).locator("..")).toHaveAttribute("aria-sort", "ascending");
+  await page.getByRole("link", { name: "Charlie", exact: true }).click();
+  await page.getByRole("button", { name: "Previous lead" }).click();
+  await expect(page.getByRole("heading", { name: "Zoe", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to leads" }).click();
+  await expect(page.getByRole("button", { name: "Sort by Name" }).locator("..")).toHaveAttribute("aria-sort", "ascending");
+  expect(listRequests.every(request => new URLSearchParams(request).get("q") === "buyer")).toBeTruthy();
+  await page.goto("http://127.0.0.1:3000/leads/lead-bob");
+  await expect(page.getByRole("button", { name: "Next lead" })).toHaveCount(0);
+});
+
 test("global scrollbar theme covers pages and nested scroll containers", async ({ page }) => {
   await page.goto("http://127.0.0.1:3000/login");
   await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();

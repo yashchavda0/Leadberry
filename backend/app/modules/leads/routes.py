@@ -16,7 +16,7 @@ from ..identity.service import AccessError, Principal, audit
 from .filters import LeadFilters, filter_conditions, lead_filters
 from .form_schema import FormField, LeadFormSchema, field_visible, validate_answer
 from .forms import current_form, form_for_team, validate_form_answers
-from .queries import JOINS, access, fields, lead_payload, visibility
+from .queries import JOINS, access, fields, lead_payload, page_duplicate_matches, visibility
 from .section_access import (
     accessible_team_id,
     protect_section_update,
@@ -24,6 +24,7 @@ from .section_access import (
 )
 from .schemas import (
     LeadAssignmentInput,
+    LeadCreateInput,
     LeadInput,
     LeadStatusChange,
     LeadUpdate,
@@ -294,7 +295,10 @@ async def list_leads(
     filters: Annotated[LeadFilters, Depends(lead_filters)],
     limit: int = Query(25, ge=1, le=100),
     after: str | None = Query(None, max_length=200),
+    offset: int = Query(0, ge=0, le=2147483647),
 ):
+    if after and offset:
+        raise AccessError(422, "lead_pagination_conflict")
     cursor = decode_cursor(after) if after else None
     async with access(request, user, "leads.view") as (connection, current):
         conditions, parameters = filter_conditions(current, filters)
@@ -303,19 +307,39 @@ async def list_leads(
                 text(f"SELECT count(*) {JOINS} WHERE {' AND '.join(conditions)}"),
                 parameters,
             )
-            if cursor is None
+            if cursor is None and offset == 0
             else None
         )
-        parameters["limit"] = limit + 1
+        parameters.update(limit=limit + 1, offset=offset)
         if cursor:
             conditions.append("(l.received_at,l.id)<(:moment,:id)")
             parameters.update(moment=cursor[0], id=cursor[1])
+        pii = "leads.pii.view" in current.permissions
+        contact_keys = (
+            ",crm.repeat_phone_key({alias}.phone) AS match_phone,"
+            "NULLIF(lower(btrim({alias}.email)), '') AS match_email"
+            if pii else ""
+        )
+        matches = page_duplicate_matches(pii)
         rows = (
             (
                 await connection.execute(
                     text(
-                        f"SELECT {fields(current)} {JOINS} WHERE {' AND '.join(conditions)} "
-                        "ORDER BY l.received_at DESC,l.id DESC LIMIT :limit"
+                        "WITH lead_page AS MATERIALIZED ("
+                        "SELECT l.org_id,l.id,COALESCE(l.copy_group_id,l.id) AS match_copy"
+                        f"{contact_keys.format(alias='l')} {JOINS} WHERE {' AND '.join(conditions)} "
+                        "ORDER BY l.received_at DESC,l.id DESC LIMIT :limit OFFSET :offset), "
+                        "candidates AS MATERIALIZED ("
+                        "SELECT duplicate.id,COALESCE(duplicate.copy_group_id,duplicate.id) AS match_copy"
+                        f"{contact_keys.format(alias='duplicate')} FROM crm.leads duplicate "
+                        "WHERE duplicate.org_id=:org AND duplicate.archived_at IS NULL AND "
+                        f"{visibility(current).replace('l.', 'duplicate.')}), "
+                        f"matches AS ({matches}), "
+                        "duplicate_counts AS (SELECT lead_id,count(*) AS total FROM matches GROUP BY lead_id) "
+                        f"SELECT {fields(current, 'COALESCE(duplicate_counts.total,0)')} {JOINS} "
+                        "JOIN lead_page page ON page.org_id=l.org_id AND page.id=l.id "
+                        "LEFT JOIN duplicate_counts ON duplicate_counts.lead_id=l.id "
+                        "ORDER BY l.received_at DESC,l.id DESC"
                     ),
                     parameters,
                 )
@@ -775,11 +799,11 @@ async def related_leads(
             (
                 await connection.execute(
                     text(
-                        "SELECT l.id,l.name,l.company,"
+                        "SELECT l.id,l.name,l.company,l.city,l.state,l.tags,"
                         + (
-                            "l.phone,l.email,l.product,l.enquiry,"
+                            "l.phone,l.email,l.address,l.product,l.enquiry,l.custom_fields,"
                             if pii
-                            else "NULL::text AS phone,NULL::text AS email,l.product,NULL::text AS enquiry,"
+                            else "NULL::text AS phone,NULL::text AS email,NULL::text AS address,l.product,NULL::text AS enquiry,'{}'::jsonb AS custom_fields,"
                         )
                         + "l.team_id,l.form_team_id,l.form_revision,"
                         "l.source_provider,a.name AS source_account_name,l.received_at,l.archived_at,"
@@ -815,13 +839,27 @@ async def related_leads(
             .mappings()
             .all()
         )
-        protected = await restrict_lead_rows(connection, current, rows[:limit])
+        definitions = {}
+        protected = await restrict_lead_rows(connection, current, rows[:limit], definitions)
+        field_maps = {}
+        for row in protected:
+            if row["form_team_id"] != lead["form_team_id"]:
+                row["custom_fields"] = {}
+            elif row["custom_fields"]:
+                revision_key = (row["form_team_id"], int(row["form_revision"] or 0))
+                if revision_key not in field_maps:
+                    field_maps[revision_key] = {f"{field.source}:{field.key}": field for field in definitions[revision_key].fields}
+                by_key = field_maps[revision_key]
+                row["custom_fields"] = {
+                    key: value for key, value in row["custom_fields"].items()
+                    if f"custom:{key}" in by_key and field_visible(by_key[f"custom:{key}"], by_key, row)
+                }
         return {
             "data": [
                 {
                     key: value
                     for key, value in row.items()
-                    if key not in {"team_id", "form_team_id", "form_revision"}
+                    if key not in {"team_id", "form_team_id", "form_revision", "city", "state", "tags", "address"}
                 }
                 for row in protected
             ],
@@ -1169,7 +1207,7 @@ async def change_status(
 
 
 @router.post("/leads", status_code=201)
-async def create(body: LeadInput, request: Request, user: User):
+async def create(body: LeadCreateInput, request: Request, user: User):
     async with access(request, user, "leads.create") as (connection, current):
         if "leads.view" not in current.permissions:
             raise AccessError(403, "permission_denied")
@@ -1181,15 +1219,28 @@ async def create(body: LeadInput, request: Request, user: User):
             connection, current, body.team_id
         ):
             raise AccessError(403, "team_form_access_required")
-        classification = await classify_contact(
-            connection, current.org_id, body.phone, str(body.email or "")
-        )
+        copy_group_id = None
+        if body.copy_from_lead_id:
+            if request.headers.get("X-Lead-Form-Revision") is None:
+                raise AccessError(409, "lead_form_revision_conflict")
+            source = await get_lead(connection, current, body.copy_from_lead_id)
+            if source["archived_at"]:
+                raise AccessError(409, "lead_archived")
+            copy_group_id = await connection.scalar(
+                text("SELECT COALESCE(copy_group_id,id) FROM crm.leads WHERE org_id=:org AND id=:id"),
+                {"org": current.org_id, "id": body.copy_from_lead_id},
+            )
+            classification = {"kind": "new"}
+        else:
+            classification = await classify_contact(
+                connection, current.org_id, body.phone, str(body.email or "")
+            )
         if classification["kind"] in {"match", "review"}:
             form_context = await validate_form_answers(
                 connection,
                 current.org_id,
                 request,
-                body.model_dump(),
+                body.model_dump(exclude={"copy_from_lead_id"}),
                 team_id=body.team_id,
                 require_fields=False,
             )
@@ -1270,7 +1321,7 @@ async def create(body: LeadInput, request: Request, user: User):
             )
         ):
             raise AccessError(403, "assignment_exceeds_scope")
-        values = body.model_dump()
+        values = body.model_dump(exclude={"copy_from_lead_id"})
         form_context = await validate_form_answers(
             connection, current.org_id, request, values, team_id=body.team_id
         )
@@ -1294,21 +1345,24 @@ async def create(body: LeadInput, request: Request, user: User):
             email=str(body.email or ""),
             form_team_id=form_context["form_team_id"],
             form_revision=form_context["revision"],
+            copy_group_id=copy_group_id,
         )
         await apply_status_rules(connection, current.org_id, status, values, None)
         values["custom_fields"] = json.dumps(values["custom_fields"])
         lead_id = await connection.scalar(
             text(
                 "INSERT INTO crm.leads(org_id,created_by,name,company,phone,email,city,state,address,product,enquiry,"
-                "source_provider,status_id,assigned_membership_id,team_id,tags,custom_fields,next_follow_up_at,status_changed_at,form_team_id,form_revision) "
+                "source_provider,status_id,assigned_membership_id,team_id,tags,custom_fields,next_follow_up_at,status_changed_at,form_team_id,form_revision,copy_group_id) "
                 "VALUES(:org,:member,:name,:company,:phone,:email,:city,:state,:address,:product,:enquiry,"
-                ":source_provider,:status_id,:assigned_membership_id,:team_id,:tags,CAST(:custom_fields AS jsonb),:next_follow_up_at,now(),:form_team_id,:form_revision) RETURNING id"
+                ":source_provider,:status_id,:assigned_membership_id,:team_id,:tags,CAST(:custom_fields AS jsonb),:next_follow_up_at,now(),:form_team_id,:form_revision,:copy_group_id) RETURNING id"
             ),
             values,
         )
         await audit(
             connection, current.org_id, current.member_id, "lead.created", lead_id
         )
+        if body.copy_from_lead_id:
+            await audit(connection, current.org_id, current.member_id, "lead.copied", lead_id)
         return await get_lead(connection, current, lead_id)
 
 

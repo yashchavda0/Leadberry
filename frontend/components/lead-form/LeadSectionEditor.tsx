@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Tip } from "@/components/ui/tip";
 import SectionFields from "./SectionFields";
 
-export default function LeadSectionEditor({ lead, published, sectionId, readOnly, onSaved }: { lead: Lead; published: PublishedForm; sectionId: string; readOnly: boolean; onSaved: () => void }) {
+export default function LeadSectionEditor({ lead, published, sectionId, readOnly, onSaved, onDirtyChange, onBusyChange }: { lead: Lead; published: PublishedForm; sectionId: string; readOnly: boolean; onSaved: () => void; onDirtyChange?: (dirty: boolean) => void; onBusyChange?: (busy: boolean) => void }) {
   const [state, setState] = useState(() => ({ baseline: leadAnswers(lead), draft: leadAnswers(lead), version: lead.row_version }));
   const [layout, setLayout] = useState<"detail" | "form">("form");
   const [busy, setBusy] = useState(false);
@@ -18,6 +18,8 @@ export default function LeadSectionEditor({ lead, published, sectionId, readOnly
   const section = published.definition.sections.find(item => item.id === sectionId) || published.definition.sections[0];
   const dirty = Object.keys(state.draft).some(key => !equalAnswer(state.draft[key], state.baseline[key]));
   const sectionDirty = section.fields.some(key => !equalAnswer(state.draft[key], state.baseline[key]));
+  useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false); }, [dirty, onDirtyChange]);
+  useEffect(() => { onBusyChange?.(busy); return () => onBusyChange?.(false); }, [busy, onBusyChange]);
   useEffect(() => {
     setState(current => {
       if (current.version === lead.row_version) return current;

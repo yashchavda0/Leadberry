@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSession } from "@/components/Session";
 import { ErrorNotice, Field, Loading, Pagination } from "@/components/Ui";
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,7 @@ const outcomeLabels: Record<Activity["outcome"], string> = {
   scheduled: "Scheduled next step", not_applicable: "Not applicable",
 };
 
-export default function LeadActivities({ leadId, editable }: { leadId: string; editable: boolean }) {
+export default function LeadActivities({ leadId, editable, onDirtyChange, onBusyChange }: { leadId: string; editable: boolean; onDirtyChange?: (dirty: boolean) => void; onBusyChange?: (busy: boolean) => void }) {
   const { can } = useSession();
   const notify = useNotify();
   const activities = usePaged<Activity>(`/leads/${encodeURIComponent(leadId)}/activities`, 25);
@@ -31,6 +31,10 @@ export default function LeadActivities({ leadId, editable }: { leadId: string; e
   const [outcome, setOutcome] = useState<Activity["outcome"]>("no_answer");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [savedChoice, setSavedChoice] = useState({ activityType: "call", outcome: "no_answer" });
+  const dirty = editable && (Boolean(note.trim()) || activityType !== savedChoice.activityType || outcome !== savedChoice.outcome);
+  useEffect(() => { onDirtyChange?.(dirty); return () => onDirtyChange?.(false); }, [dirty, onDirtyChange]);
+  useEffect(() => { onBusyChange?.(busy); return () => onBusyChange?.(false); }, [busy, onBusyChange]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -41,6 +45,7 @@ export default function LeadActivities({ leadId, editable }: { leadId: string; e
         body: JSON.stringify({ activity_type: activityType, outcome, note: can("leads.pii.view") ? note.trim() : "" }),
       });
       setNote("");
+      setSavedChoice({ activityType, outcome });
       activities.reload();
       notify.success("Response activity logged.");
     } catch (error) {

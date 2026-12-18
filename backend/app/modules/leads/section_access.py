@@ -44,14 +44,16 @@ async def accessible_team_id(
 
 
 async def restrict_lead_rows(
-    connection: AsyncConnection, principal: Principal, rows: Iterable
+    connection: AsyncConnection, principal: Principal, rows: Iterable,
+    definitions: dict | None = None,
 ) -> list[dict]:
     results = [dict(row) for row in rows]
     if not results:
         return results
 
 
-    definitions: dict[tuple, LeadFormSchema] = {}
+    if definitions is None:
+        definitions = {}
     accessible_teams = {}
     for row in results:
         form_team_id = row.get("form_team_id")

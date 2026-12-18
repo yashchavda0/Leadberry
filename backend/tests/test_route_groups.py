@@ -349,6 +349,51 @@ def test_lead_assignment_search_is_bounded_and_parameterized(
     assert client.get(f"/api/v1{path}", params={"limit": 101}).status_code == 422
 
 
+@pytest.mark.parametrize("pii", [False, True])
+def test_lead_list_offset_pagination_is_bounded_and_scoped(app, monkeypatch, pii):
+    from app.modules.leads import routes
+
+    result = SimpleNamespace(mappings=lambda: SimpleNamespace(all=lambda: []))
+    connection = SimpleNamespace(execute=AsyncMock(return_value=result), scalar=AsyncMock(return_value=250))
+    permissions = {"leads.view"} | ({"leads.pii.view"} if pii else set())
+    user = Principal(uuid4(), uuid4(), uuid4(), uuid4(), False, frozenset(permissions), "own")
+
+    @asynccontextmanager
+    async def transaction(*args):
+        yield connection, user
+
+    monkeypatch.setattr(routes, "access", transaction)
+    monkeypatch.setattr(routes, "restrict_lead_rows", AsyncMock(return_value=[]))
+    app.dependency_overrides[principal] = lambda: user
+    client = TestClient(app)
+    response = client.get("/api/v1/leads", params={"limit": 25, "offset": 225, "q": "buyer"})
+    assert response.status_code == 200
+    assert response.json()["total"] is None
+    statement, parameters = connection.execute.await_args.args
+    assert "LIMIT :limit OFFSET :offset" in str(statement)
+    assert "WITH lead_page AS MATERIALIZED" in str(statement)
+    assert "duplicate.assigned_membership_id=:member" in str(statement)
+    assert ("crm.repeat_phone_key" in str(statement)) is pii
+    assert parameters["offset"] == 225 and parameters["limit"] == 26
+    assert parameters["org"] == user.org_id
+    connection.scalar.assert_not_awaited()
+    assert client.get("/api/v1/leads", params={"offset": -1}).status_code == 422
+    assert client.get("/api/v1/leads", params={"offset": 1, "after": "cursor"}).status_code == 422
+
+
+def test_page_duplicate_matches_deduplicates_and_respects_pii():
+    from app.modules.leads.queries import page_duplicate_matches
+
+    with_pii = page_duplicate_matches(True)
+    without_pii = page_duplicate_matches(False)
+    assert with_pii.count(" UNION ") == 2
+    assert "UNION ALL" not in with_pii
+    assert "page.match_phone IS NOT NULL" in with_pii
+    assert "page.match_email IS NOT NULL" in with_pii
+    assert "match_phone" not in without_pii
+    assert "match_email" not in without_pii
+
+
 def test_shared_lead_queries_preserve_scope_and_pii_redaction():
     user = Principal(
         uuid4(), uuid4(), uuid4(), uuid4(), False, frozenset({"leads.view"}), "own"

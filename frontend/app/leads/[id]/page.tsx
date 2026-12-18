@@ -4,12 +4,14 @@ import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import DOMPurify from "isomorphic-dompurify";
+import { Copy } from "lucide-react";
 import LeadSectionEditor from "@/components/lead-form/LeadSectionEditor";
 import ChoiceControl from "@/components/lead-form/ChoiceControl";
 import LeadAccess from "@/components/leads/LeadAccess";
 import LeadExport from "@/components/leads/LeadExport";
+import LeadNavigation from "@/components/leads/LeadNavigation";
 import RelatedLeads from "@/components/leads/RelatedLeads";
-import { hasAnswer, identity, leadAnswers, visible as fieldVisible, type Answer, type FormSchema, type PublishedForm } from "@/lib/lead-form";
+import { equalAnswer, hasAnswer, identity, leadAnswers, visible as fieldVisible, type Answer, type FormSchema, type PublishedForm } from "@/lib/lead-form";
 import FollowUpHistory from "@/components/follow-ups/FollowUpHistory";
 import LeadActivities from "@/components/LeadActivities";
 import LeadAssignmentPicker from "@/components/LeadAssignmentPicker";
@@ -58,7 +60,7 @@ function localDateTime(value: string | null) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-export default function LeadPage() { return <Guard permission="leads.view"><Detail /></Guard>; }
+export default function LeadPage() { const { id } = useParams<{ id: string }>(); return <Guard permission="leads.view"><Detail key={id} /></Guard>; }
 function Detail() {
   const { id } = useParams<{ id: string }>();
   const searchParams = useSearchParams();
@@ -66,7 +68,7 @@ function Detail() {
   const requestedTab = searchParams.get("tab");
   const backHref = returnTo === "/leads" || returnTo?.startsWith("/leads?") ? returnTo : "/leads";
   const resource = useResource<Lead>(`/leads/${encodeURIComponent(id)}`);
-  const { can } = useSession();
+  const { can, identity: sessionIdentity } = useSession();
   const statusOptions = useResource<{ statuses: StatusOption[]; custom_fields: LeadCustomField[] }>(can("leads.edit") ? "/leads/options" : null);
   const statusHistory = useResource<{ data: StatusHistoryEntry[] }>(`/leads/${encodeURIComponent(id)}/status-history`);
   const enquiries = useResource<{ data: LeadEnquiry[] }>(`/leads/${encodeURIComponent(id)}/enquiries`);
@@ -84,6 +86,12 @@ function Detail() {
   const [assignmentBusy, setAssignmentBusy] = useState(false);
   const [confirmReassignment, setConfirmReassignment] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [detailsDirty, setDetailsDirty] = useState(false);
+  const [sectionDirty, setSectionDirty] = useState(false);
+  const [activityDirty, setActivityDirty] = useState(false);
+  const [detailsBusy, setDetailsBusy] = useState(false);
+  const [sectionBusy, setSectionBusy] = useState(false);
+  const [activityBusy, setActivityBusy] = useState(false);
   const notify = useNotify();
   const lead = resource.data;
   const formQuery = new URLSearchParams();
@@ -99,6 +107,15 @@ function Detail() {
       : null,
   );
   const isRepeated = Boolean(lead && (lead.duplicate_lead_count ?? 0) > 1);
+  const currentRelatedForm = useResource<PublishedForm & { form_team_id?: string | null }>(
+    isRepeated && activeTab === "repeated" && lead && !lead.pii_redacted
+      ? `/lead-form${lead.team_id ? `?team_id=${encodeURIComponent(lead.team_id)}` : ""}`
+      : null,
+  );
+  const relatedFields = new Map((publishedForm.data?.definition.fields ?? []).map(field => [`${field.source}:${field.key}`, field]));
+  if ((currentRelatedForm.data?.form_team_id ?? null) === (lead?.form_team_id ?? null)) {
+    for (const field of currentRelatedForm.data?.definition.fields ?? []) relatedFields.set(`${field.source}:${field.key}`, field);
+  }
   useEffect(() => {
     setActiveTab(["details", "activity", "follow-up", "enquiry", "repeated"].includes(requestedTab || "") ? requestedTab! : "details");
   }, [id, requestedTab]);
@@ -194,7 +211,10 @@ function Detail() {
   }
 
   return <div className="lead-detail-page">
-    <Button variant="outline" size="icon" asChild className="lead-back-link"><Link href={backHref} aria-label="Back to leads" title="Back to leads"><Icon name="chevronLeft" /></Link></Button>
+    <div className="lead-detail-navigation-row">
+      <Button variant="outline" size="icon" asChild className="lead-back-link"><Link href={backHref} aria-label="Back to leads" title="Back to leads"><Icon name="chevronLeft" /></Link></Button>
+      {lead && searchParams.get("nav") === "1" && returnTo && sessionIdentity && <LeadNavigation leadId={id} storageKey={`crm-lead-page:${sessionIdentity.organization_id}:${sessionIdentity.user_id}:${sessionIdentity.membership_id}`} returnTo={backHref} dirty={detailsDirty || sectionDirty || activityDirty || Boolean(statusNote.trim()) || Boolean(lead && selectedStatusId && selectedStatusId !== lead.status_id) || assignmentChanged} disabled={busy || statusBusy || assignmentBusy || detailsBusy || sectionBusy || activityBusy} />}
+    </div>
     <ErrorNotice error={resource.error} />
     {resource.loading && <Loading />}
     {resource.error && <Button variant="outline" onClick={resource.reload}>Reload lead</Button>}
@@ -240,6 +260,7 @@ function Detail() {
           <div className="lead-detail-actions">
             <Button variant="outline" size="sm" onClick={resource.reload}>Reload</Button>
             <LeadExport leadId={lead.id} />
+            {can("leads.create") && !lead.archived_at && <Button variant="outline" size="sm" asChild><Link href={`/leads/new?copy_from=${encodeURIComponent(lead.id)}`}><Copy size={16} />Copy lead</Link></Button>}
             {can("users.manage") && can("leads.share") && <LeadAccess key={lead.id} leadId={lead.id} />}
             {can(lead.archived_at ? "leads.restore" : "leads.archive") && <Button variant="outline" size="sm" disabled={busy} onClick={archive}>{lead.archived_at ? "Restore" : "Archive"}</Button>}
           </div>
@@ -310,10 +331,10 @@ function Detail() {
               </TabsList>
               <TabsContent value="lead" className="lead-detail-subcontent">
                 {can("leads.edit") && !lead.archived_at
-                  ? <LeadDetailsEditor lead={lead} customFields={statusOptions.data?.custom_fields ?? []} onSaved={resource.reload} />
+                  ? <LeadDetailsEditor lead={lead} customFields={statusOptions.data?.custom_fields ?? []} onSaved={resource.reload} onDirtyChange={setDetailsDirty} onBusyChange={setDetailsBusy} />
                   : <div className="lead-attribute-columns"><LeadAttributeTable title="Contact details" items={[["Name", lead.name], ["Company", lead.company || "-"], ["Email", lead.pii_redacted ? "Restricted" : lead.email || "-"], ["Phone", lead.pii_redacted ? "Restricted" : lead.phone || "-"], ["City", lead.city || "-"], ["State", lead.state || "-"], ["Address", lead.pii_redacted ? "Restricted" : lead.address || "-"]]} /><LeadAttributeTable title="Lead details" items={[["Product", lead.product || "-"], ["Enquiry", lead.pii_redacted ? "Restricted" : lead.enquiry || "-"], ...savedCustomDetails(lead, publishedForm.data.definition), ["Status", lead.status], ["Lead owner", lead.assignee || "Unassigned"], ["Team", lead.team_name || "-"], ["Next follow-up", formatDate(lead.next_follow_up_at)], ["Source", lead.source_account_name || lead.source_provider], ["Received", formatDate(lead.received_at)], ["Last updated", formatDate(lead.updated_at)], ["Tags", lead.tags.join(", ") || "-"]]} /></div>}
               </TabsContent>
-              {publishedForm.data.definition.sections.filter(section => section.id !== "lead").map(section => { const form = publishedForm.data; return form ? <TabsContent key={section.id} value={section.id} className="lead-detail-subcontent"><LeadSectionEditor lead={lead} published={form} sectionId={section.id} readOnly={!can("leads.edit") || Boolean(lead.archived_at)} onSaved={resource.reload} /></TabsContent> : null; })}
+              {publishedForm.data.definition.sections.filter(section => section.id !== "lead").map(section => { const form = publishedForm.data; return form ? <TabsContent key={section.id} value={section.id} className="lead-detail-subcontent"><LeadSectionEditor lead={lead} published={form} sectionId={section.id} readOnly={!can("leads.edit") || Boolean(lead.archived_at)} onSaved={resource.reload} onDirtyChange={setSectionDirty} onBusyChange={setSectionBusy} /></TabsContent> : null; })}
             </Tabs>}
           </TabsContent>
           <TabsContent value="activity" className="lead-detail-content"><div className="lead-event-list">
@@ -321,7 +342,7 @@ function Detail() {
             {statusHistory.data?.data.length ? [...statusHistory.data.data].reverse().map(entry => <LeadEvent key={entry.id} title={`Status changed: ${entry.from_status} to ${entry.to_status}`} date={formatDate(entry.created_at)} note={entry.note} actor={entry.actor_name} />) : <LeadEvent title={`Status: ${lead.status}`} date={formatDate(lead.status_changed_at)} />}
             <LeadEvent title="Lead updated" date={formatDate(lead.updated_at)} />
             {statusHistory.error && <ErrorNotice error={statusHistory.error} />}
-          </div><LeadActivities leadId={lead.id} editable={can("leads.edit") && !lead.archived_at} /></TabsContent>
+          </div><LeadActivities leadId={lead.id} editable={can("leads.edit") && !lead.archived_at} onDirtyChange={setActivityDirty} onBusyChange={setActivityBusy} /></TabsContent>
           <TabsContent value="follow-up" className="lead-detail-content"><div className="lead-followup-panel">
             <div><span className="field-label">Next follow-up</span><strong>{formatDate(lead.next_follow_up_at)}</strong></div>
             <div><span className="field-label">Tags</span><div className="tag-list">{lead.tags.length ? lead.tags.map(tag => <span className="tag" key={tag}>{tag}</span>) : <span className="muted">No tags</span>}</div></div>
@@ -341,7 +362,7 @@ function Detail() {
             </div> : <div className="lead-enquiry-heading"><span className="eyebrow">PRODUCT ENQUIRED</span><h2>{lead.product || "Product not specified"}</h2><p className="muted">No enquiry history recorded.</p></div>}
           </div></TabsContent>
           {isRepeated && <TabsContent value="repeated" className="lead-detail-content"><div className="lead-repeat-panel">
-            <RelatedLeads leadId={id} />
+            <RelatedLeads leadId={id} fields={[...relatedFields.values()]} />
           </div></TabsContent>}
         </Tabs>
       </>
@@ -372,13 +393,17 @@ function detailDraft(lead: Lead): Record<DetailFieldName, string> {
   };
 }
 
-function LeadDetailsEditor({ lead, customFields, onSaved }: { lead: Lead; customFields: LeadCustomField[]; onSaved: () => void }) {
+function LeadDetailsEditor({ lead, customFields, onSaved, onDirtyChange, onBusyChange }: { lead: Lead; customFields: LeadCustomField[]; onSaved: () => void; onDirtyChange: (dirty: boolean) => void; onBusyChange: (busy: boolean) => void }) {
   const [draft, setDraft] = useState(() => detailDraft(lead));
   const [custom, setCustom] = useState<Record<string, Answer>>({});
   const [busy, setBusy] = useState(false);
   const previousLead = useRef(lead);
   const notify = useNotify();
   const pii = !lead.pii_redacted;
+  const baseline = detailDraft(lead);
+  const dirty = (Object.keys(baseline) as DetailFieldName[]).some(key => draft[key] !== baseline[key]) || Object.entries(custom).some(([key, value]) => !equalAnswer(value, lead.custom_fields[key]));
+  useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
+  useEffect(() => { onBusyChange(busy); return () => onBusyChange(false); }, [busy, onBusyChange]);
   useEffect(() => {
     const previous = previousLead.current;
     previousLead.current = lead;

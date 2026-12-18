@@ -1,4 +1,3 @@
-import { useState } from "react";
 import Link from "next/link";
 import { MailPlus, Repeat2 } from "lucide-react";
 import Icon from "./Icon";
@@ -31,7 +30,7 @@ export const LEAD_COLUMNS = [
 ] as const;
 
 export type LeadColumn = typeof LEAD_COLUMNS[number]["key"] | `custom:${string}`;
-type SortState = { key: LeadColumn; direction: "asc" | "desc" };
+export type SortState = { key: LeadColumn; direction: "asc" | "desc" };
 const dateColumns = new Set<LeadColumn>(["status_changed_at", "received_at", "next_follow_up_at", "updated_at", "archived_at"]);
 const textCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 const compactCount = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
@@ -43,24 +42,21 @@ export function getLeadColumns(customFields: LeadCustomField[] = []): { key: Lea
   return [...LEAD_COLUMNS, ...customFields.filter(field => field.is_active).map(field => ({ key: `custom:${field.field_key}` as const, label: field.label }))];
 }
 
-export default function LeadsTable({ leads, columns, customFields, onArchive, onRestore, busyId, offset = 0, canArchive = false, canRestore = false, returnTo, onOpenLead, selected, onSelect }: {
+export default function LeadsTable({ leads, columns, customFields, onArchive, onRestore, busyId, offset = 0, canArchive = false, canRestore = false, returnTo, onOpenLead, selected, onSelect, sort, onSortChange }: {
   customFields?: LeadCustomField[];
   leads: Lead[]; columns?: string[]; onArchive?: (lead: Lead) => void; onRestore?: (lead: Lead) => void;
-  busyId?: string | null; offset?: number; canArchive?: boolean; canRestore?: boolean; returnTo?: string; onOpenLead?: () => void;
+  busyId?: string | null; offset?: number; canArchive?: boolean; canRestore?: boolean; returnTo?: string; onOpenLead?: (ordered: Lead[], sort: SortState | null) => void;
   selected?: Record<string, number>; onSelect?: (leads: Lead[], checked: boolean) => void;
+  sort: SortState | null; onSortChange: (sort: SortState) => void;
 }) {
-  const [sort, setSort] = useState<SortState | null>(null);
   if (!leads.length) return <div className="empty-state"><h3>No leads to display</h3><p className="muted">Create a lead or adjust your filters. Only leads within your data scope are shown.</p></div>;
   const selectedColumns = columns || ["name", "status", "assignee", "received_at"];
   const visible = getLeadColumns(customFields).filter(column => selectedColumns.includes(column.key));
   const hasActions = Boolean(onArchive || onRestore);
-  const sortedLeads = sort ? [...leads].sort((first, second) => {
-    const result = compareLeadValues(sort.key, leadSortValue(sort.key, first), leadSortValue(sort.key, second));
-    return (sort.direction === "asc" ? result : -result) || first.id.localeCompare(second.id);
-  }) : leads;
+  const sortedLeads = sortLeadPage(leads, sort);
   function toggleSort(key: LeadColumn) {
-    setSort(current => current?.key === key
-      ? { key, direction: current.direction === "asc" ? "desc" : "asc" }
+    onSortChange(sort?.key === key
+      ? { key, direction: sort.direction === "asc" ? "desc" : "asc" }
       : { key, direction: "asc" });
   }
   const selectable = leads.filter(lead => !lead.archived_at);
@@ -73,12 +69,19 @@ export default function LeadsTable({ leads, columns, customFields, onArchive, on
       </button>
     </th>;
   })}{hasActions && <th scope="col" className="lead-actions-col">Actions</th>}</tr></thead><tbody>
-    {sortedLeads.map((lead, index) => { const href = `/leads/${encodeURIComponent(lead.id)}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : ""}`; return <tr key={lead.id}>{onSelect && <td><input type="checkbox" aria-label={`Select ${lead.name}`} disabled={Boolean(lead.archived_at)} checked={selected?.[lead.id] !== undefined} onChange={event => onSelect([lead], event.target.checked)} /></td>}<td className="lead-index">{offset + index + 1}</td>{visible.map(column => <td className={`lead-cell-${column.key}`} key={column.key}>{renderCell(column.key, lead, href, onOpenLead)}</td>)}{hasActions && <td className="lead-actions-col"><div className="actions lead-row-actions">
-      <Tip label={`View ${lead.name}`}><Link className="btn lead-icon-button" href={href} onClick={onOpenLead} aria-label={`View ${lead.name}`}><Icon name="external" /></Link></Tip>
+    {sortedLeads.map((lead, index) => { const href = `/leads/${encodeURIComponent(lead.id)}${returnTo ? `?returnTo=${encodeURIComponent(returnTo)}&nav=1` : ""}`; const remember = () => onOpenLead?.(sortedLeads, sort); return <tr key={lead.id}>{onSelect && <td><input type="checkbox" aria-label={`Select ${lead.name}`} disabled={Boolean(lead.archived_at)} checked={selected?.[lead.id] !== undefined} onChange={event => onSelect([lead], event.target.checked)} /></td>}<td className="lead-index">{offset + index + 1}</td>{visible.map(column => <td className={`lead-cell-${column.key}`} key={column.key}>{renderCell(column.key, lead, href, remember)}</td>)}{hasActions && <td className="lead-actions-col"><div className="actions lead-row-actions">
+      <Tip label={`View ${lead.name}`}><Link className="btn lead-icon-button" href={href} onClick={remember} aria-label={`View ${lead.name}`}><Icon name="external" /></Link></Tip>
       {!lead.archived_at && canArchive && onArchive && <Tip label={`Archive ${lead.name}`} disabled={busyId === lead.id}><button className="btn lead-icon-button" aria-label={`Archive ${lead.name}`} disabled={busyId === lead.id} onClick={() => onArchive(lead)}><Icon name="history" /></button></Tip>}
       {lead.archived_at && canRestore && onRestore && <Tip label={`Restore ${lead.name}`} disabled={busyId === lead.id}><button className="btn lead-icon-button" aria-label={`Restore ${lead.name}`} disabled={busyId === lead.id} onClick={() => onRestore(lead)}><Icon name="refresh" /></button></Tip>}
     </div></td>}</tr>; })}
   </tbody></table></ScrollArea>;
+}
+
+export function sortLeadPage(leads: Lead[], sort: SortState | null): Lead[] {
+  return sort ? [...leads].sort((first, second) => {
+    const result = compareLeadValues(sort.key, leadSortValue(sort.key, first), leadSortValue(sort.key, second));
+    return (sort.direction === "asc" ? result : -result) || first.id.localeCompare(second.id);
+  }) : leads;
 }
 
 function leadSortValue(column: LeadColumn, lead: Lead): string | number | boolean | null {

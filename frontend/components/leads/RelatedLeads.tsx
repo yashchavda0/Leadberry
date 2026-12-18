@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import { ArrowUpRight, History, Mail, Phone } from "lucide-react";
 import { usePaged } from "@/lib/hooks";
 import type { Answer, FormField } from "@/lib/lead-form";
@@ -50,7 +50,9 @@ export default function RelatedLeads({ leadId, fields }: { leadId: string; field
   return <section className="related-leads" aria-labelledby="related-leads-heading">
     <div className="related-leads-toolbar"><h2 id="related-leads-heading">Possible matching leads</h2>{available.length > 0 && <ColumnPicker columns={available.map(field => ({ key: field.key, label: field.label }))} selected={selected} defaults={[]} onChange={chooseFields} flipWhenNeeded />}</div>
     <ErrorNotice error={list.error} onRetry={list.reload} what="matching leads" />
-    {list.loading ? <Loading /> : !list.error && (list.data?.data.length ? <ScrollArea className={`related-leads-scroll${list.data.data.length === 1 ? " has-single-lead" : ""}`} direction="x" label="Matching leads"><table className="related-leads-table" style={{ "--related-table-min-width": `${900 + visible.length * 140}px` } as CSSProperties}><thead><tr><th scope="col">Name</th><th scope="col">Company</th><th scope="col">Matched</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Product</th><th scope="col">Source</th>{visible.map(field => <th scope="col" key={field.key}>{field.label}</th>)}<th scope="col">History</th></tr></thead><tbody>{list.data.data.map(lead => <tr key={lead.id} className="related-lead">
+    {list.loading ? <Loading /> : !list.error && (list.data?.data.length ? <ScrollArea className={`related-leads-scroll${list.data.data.length === 1 ? " has-single-lead" : ""}`} direction="x" label="Matching leads"><table className="related-leads-table"><colgroup>
+      <col className="related-col-name" /><col className="related-col-company" /><col className="related-col-matched" /><col className="related-col-status" /><col className="related-col-owner" /><col className="related-col-product" /><col className="related-col-source" />{visible.map(field => <col className="related-col-custom" key={field.key} />)}<col className="related-col-actions" />
+    </colgroup><thead><tr><th scope="col">Name</th><th scope="col">Company</th><th scope="col">Matched</th><th scope="col">Status</th><th scope="col">Owner</th><th scope="col">Product</th><th scope="col">Source</th>{visible.map(field => <th scope="col" key={field.key}>{field.label}</th>)}<th scope="col">History</th></tr></thead><tbody>{list.data.data.map(lead => <tr key={lead.id} className="related-lead">
       <td data-label="Name"><Link href={`/leads/${encodeURIComponent(lead.id)}`}><strong>{lead.name}</strong></Link></td>
       <td data-label="Company">{lead.company || "-"}</td>
       <td data-label="Matched">{lead.copy_match && <span className="related-lead-match">Linked lead</span>}{lead.email_match && <span className="related-lead-match"><Mail size={14} aria-hidden="true" /><span><span className="sr-only">Email: </span>{lead.email || "-"}</span></span>}{lead.phone_match && <span className="related-lead-match"><Phone size={14} aria-hidden="true" /><span><span className="sr-only">Phone: </span>{lead.phone || "-"}</span></span>}{!lead.copy_match && !lead.email_match && !lead.phone_match && "-"}</td>
